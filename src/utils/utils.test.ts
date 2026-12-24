@@ -9,6 +9,7 @@ import { COURSE_PHOTOS, LICENSE_URLS, photoOf, photoUrl } from '../data/photos';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
 import { splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
+import { pathOf, stackFor, type Route } from '../hooks/useRoute';
 import { addPlan, emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
 import { spinTo, winningIndex } from './wheel';
 import type { DiaryDraft, WeatherCondition } from '../types';
@@ -274,4 +275,36 @@ test('일정이 가득 차면 새 일정이 아니라 가장 오래된 일정을
   assert.equal(state.plans.length, 20);
   assert.equal(state.plans.at(-1)?.date, '2027-01-21');
   assert.equal(sanitizePlanner(state).plans.at(-1)?.date, '2027-01-21');
+});
+
+test('뒤로 가기: 화면을 아무리 옮겨도 오늘까지 두 번 안에 돌아간다', () => {
+  const walk = (...routes: Route[]) => routes.reduce<string[]>(stackFor, ['#/today']);
+  const course = (id: string): Route => ({ view: 'course', id });
+  const tabs: Route[] = [{ view: 'courses' }, { view: 'us' }, { view: 'today' }, { view: 'us' }];
+  assert.deepEqual(walk(...tabs, ...tabs, ...tabs), ['#/today', '#/us']);
+  assert.deepEqual(walk(...tabs, { view: 'today' }), ['#/today']);
+  assert.deepEqual(walk({ view: 'courses' }, course('a')), ['#/today', '#/courses', '#/course/a']);
+  assert.deepEqual(walk({ view: 'courses' }, course('a'), course('b')), ['#/today', '#/courses', '#/course/b']);
+  assert.deepEqual(walk({ view: 'roulette' }, course('a'), { view: 'us' }), ['#/today', '#/us']);
+  assert.deepEqual(walk(course('a')), ['#/today', '#/course/a']);
+
+  const all: Route[] = [
+    { view: 'today' }, { view: 'courses' }, { view: 'us' }, { view: 'roulette' }, { view: 'ai' },
+    course('a'), { view: 'plan', id: 'p' }, { view: 'record', id: 'new' }, { view: 'entry', id: 'e' }, { view: 'connect', id: 'start' },
+  ];
+  let stack = ['#/today'];
+  for (let i = 0; i < 500; i += 1) {
+    const next = all[(i * 7 + (i >> 3)) % all.length];
+    stack = stackFor(stack, next);
+    assert.ok(stack.length <= 3, stack.join(' '));
+    assert.equal(stack.at(-1), pathOf(next));
+    assert.equal(stack[0], '#/today');
+  }
+});
+
+test('뒤로 가기: 초대 링크로 바로 열었어도 다른 화면으로 가면 오늘 화면이 바닥에 놓인다', () => {
+  const opened = ['#/connect/ABCD2345'];
+  assert.deepEqual(stackFor(opened, { view: 'us' }), ['#/today', '#/us']);
+  assert.deepEqual(stackFor(opened, { view: 'today' }), ['#/today']);
+  assert.deepEqual(stackFor(opened, { view: 'entry', id: 'e' }), ['#/entry/e']);
 });
