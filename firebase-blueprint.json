@@ -25,7 +25,12 @@
           "format": "date-time"
         }
       },
-      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+      "required": [
+        "ownerId",
+        "displayName",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "DiaryEntry": {
       "title": "DiaryEntry",
@@ -51,7 +56,10 @@
         },
         "regionGroup": {
           "type": "string",
-          "enum": ["서울", "경기"]
+          "enum": [
+            "서울",
+            "경기"
+          ]
         },
         "areaName": {
           "type": "string",
@@ -60,11 +68,21 @@
         },
         "weather": {
           "type": "string",
-          "enum": ["sunny", "rainy", "cloudy", "cold", "hot"]
+          "enum": [
+            "sunny",
+            "rainy",
+            "cloudy",
+            "cold",
+            "hot"
+          ]
         },
         "setting": {
           "type": "string",
-          "enum": ["indoor", "outdoor", "hybrid"]
+          "enum": [
+            "indoor",
+            "outdoor",
+            "hybrid"
+          ]
         },
         "places": {
           "type": "array",
@@ -81,7 +99,13 @@
         },
         "photoKey": {
           "type": "string",
-          "enum": ["seongsu", "seochon", "hangang", "paju", "suwon"]
+          "enum": [
+            "seongsu",
+            "seochon",
+            "hangang",
+            "paju",
+            "suwon"
+          ]
         },
         "createdAt": {
           "type": "string",
@@ -126,36 +150,370 @@
         },
         "regionGroup": {
           "type": "string",
-          "enum": ["서울", "경기"]
+          "enum": [
+            "서울",
+            "경기"
+          ]
         },
         "setting": {
           "type": "string",
-          "enum": ["indoor", "outdoor", "hybrid"]
+          "enum": [
+            "indoor",
+            "outdoor",
+            "hybrid"
+          ]
         },
         "category": {
           "type": "string",
-          "enum": ["맛집", "카페", "복합코스"]
+          "enum": [
+            "맛집",
+            "카페",
+            "복합코스"
+          ]
         },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
-      "required": ["ownerId", "label", "regionGroup", "setting", "category", "createdAt"]
+      "required": [
+        "ownerId",
+        "label",
+        "regionGroup",
+        "setting",
+        "category",
+        "createdAt"
+      ]
+    },
+    "Planner": {
+      "title": "Planner",
+      "description": "Saved courses, upcoming dates, anniversary, taste and roulette pool for one account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "savedCourseIds": {
+          "type": "array",
+          "description": "Up to 60 saved course ids"
+        },
+        "plans": {
+          "type": "array",
+          "description": "Up to 20 upcoming dates with their course stops"
+        },
+        "firstMetDate": {
+          "type": "string",
+          "description": "YYYY-MM-DD, or empty when not set",
+          "maxLength": 10
+        },
+        "taste": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "roulette": {
+          "type": "object",
+          "description": "District names per region (서울, 경기)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "savedCourseIds",
+        "plans",
+        "firstMetDate",
+        "taste",
+        "roulette",
+        "updatedAt"
+      ]
+    },
+    "DiaryPhoto": {
+      "title": "DiaryPhoto",
+      "description": "One resized JPEG (data URL) attached to a diary entry. Shares the entry's id.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 900000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "image",
+        "updatedAt"
+      ]
+    },
+    "CoupleLink": {
+      "title": "CoupleLink",
+      "description": "Pointer from an account to the couple it is linked to.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner's auth uid."
+        },
+        "coupleId": {
+          "type": "string",
+          "description": "Id of the document in /couples."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "coupleId",
+        "updatedAt"
+      ]
+    },
+    "Couple": {
+      "title": "Couple",
+      "description": "Two accounts that agreed to share diaries and plans.",
+      "type": "object",
+      "properties": {
+        "members": {
+          "type": "array",
+          "description": "Auth uids, inviter first. One while waiting, two once linked.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "names": {
+          "type": "object",
+          "description": "Display name chosen by each member, keyed by uid."
+        },
+        "status": {
+          "type": "string",
+          "description": "waiting, active or ended.",
+          "enum": [
+            "waiting",
+            "active",
+            "ended"
+          ]
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "Eight character invite code."
+        },
+        "firstMetDate": {
+          "type": "string",
+          "description": "YYYY-MM-DD or empty."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server time of creation.",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "members",
+        "names",
+        "status",
+        "inviteCode",
+        "firstMetDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedPlan": {
+      "title": "SharedPlan",
+      "description": "An upcoming date both members can see, move and remove.",
+      "type": "object",
+      "properties": {
+        "courseId": {
+          "type": "string",
+          "description": "Course the plan was made from."
+        },
+        "date": {
+          "type": "string",
+          "description": "YYYY-MM-DD."
+        },
+        "title": {
+          "type": "string",
+          "description": "Plan title.",
+          "maxLength": 80
+        },
+        "regionGroup": {
+          "type": "string",
+          "description": "Region.",
+          "enum": [
+            "서울",
+            "경기"
+          ]
+        },
+        "areaName": {
+          "type": "string",
+          "description": "Area name.",
+          "maxLength": 40
+        },
+        "setting": {
+          "type": "string",
+          "description": "Setting.",
+          "enum": [
+            "indoor",
+            "outdoor",
+            "hybrid"
+          ]
+        },
+        "photoKey": {
+          "type": "string",
+          "description": "Bundled picture key."
+        },
+        "duration": {
+          "type": "string",
+          "description": "Expected duration.",
+          "maxLength": 40
+        },
+        "tip": {
+          "type": "string",
+          "description": "Tip.",
+          "maxLength": 400
+        },
+        "stops": {
+          "type": "array",
+          "description": "Up to six stops of the course."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Uid of the member who added it."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "courseId",
+        "date",
+        "title",
+        "regionGroup",
+        "areaName",
+        "setting",
+        "photoKey",
+        "duration",
+        "tip",
+        "stops",
+        "createdBy",
+        "updatedAt"
+      ]
+    },
+    "Invite": {
+      "title": "Invite",
+      "description": "One-time invite, looked up by its code. Valid for a day.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Inviter's uid."
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Name shown to the invited person.",
+          "maxLength": 20
+        },
+        "coupleId": {
+          "type": "string",
+          "description": "Couple to join."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server time of creation.",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "description": "When the code stops working.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "coupleId",
+        "createdAt",
+        "expiresAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
       "description": "User profile document owned exclusively by the authenticated user."
     },
     "/users/{userId}/diaryEntries/{entryId}": {
-      "schema": { "$ref": "#/entities/DiaryEntry" },
-      "description": "Private couple diary entries recording visited Seoul and Gyeonggi date courses."
+      "schema": {
+        "$ref": "#/entities/DiaryEntry"
+      },
+      "description": "Private couple diary entries recording visited Seoul and Gyeonggi date courses. The linked partner can read them."
     },
     "/users/{userId}/rouletteItems/{itemId}": {
-      "schema": { "$ref": "#/entities/RouletteCandidate" },
+      "schema": {
+        "$ref": "#/entities/RouletteCandidate"
+      },
       "description": "Private custom date course candidates saved to the user's roulette pool."
+    },
+    "/users/{userId}/planner/{docId}": {
+      "schema": {
+        "$ref": "#/entities/Planner"
+      },
+      "description": "Single document 'main' with the account's plans and preferences."
+    },
+    "/users/{userId}/diaryPhotos/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/DiaryPhoto"
+      },
+      "description": "Private photo for the diary entry with the same id. The linked partner can read it."
+    },
+    "/users/{userId}/couple/{docId}": {
+      "schema": {
+        "$ref": "#/entities/CoupleLink"
+      },
+      "description": "Single document 'main'. Readable only by its owner."
+    },
+    "/couples/{coupleId}": {
+      "schema": {
+        "$ref": "#/entities/Couple"
+      },
+      "description": "Readable by its members only. Created together with an invite."
+    },
+    "/couples/{coupleId}/plans/{planId}": {
+      "schema": {
+        "$ref": "#/entities/SharedPlan"
+      },
+      "description": "Plans shared by both members while the couple is active."
+    },
+    "/invites/{code}": {
+      "schema": {
+        "$ref": "#/entities/Invite"
+      },
+      "description": "Any verified account can look up one exact code. Codes cannot be listed."
     }
   }
 }

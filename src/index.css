@@ -1,52 +1,79 @@
 @import "tailwindcss";
 
-@layer base {
-  :root {
-    --font-display: 'Jua', 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-body: 'Gowun Dodum', 'Nunito', -apple-system, BlinkMacSystemFont, sans-serif;
-  }
+/* 앱에서 쓰는 색은 이 8가지뿐이다. 글자는 모두 4.5:1 이상으로 읽힌다. */
+@theme {
+  --color-cream: #fffbf6;
+  --color-soft: #f8ece2;
+  --color-line: #efe1d4;
+  --color-ink: #3a2823;
+  --color-mocha: #6e5750;
+  --color-rose: #c83d56;
+  --color-rosewood: #a82c44;
+  --color-blush: #fde9ed;
 
+  --font-title: 'Jua', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+  --font-sans: 'IBM Plex Sans KR', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+}
+
+@layer base {
   html {
-    font-family: var(--font-body);
-    scroll-behavior: smooth;
+    background-color: var(--color-cream);
+    color: var(--color-ink);
     word-break: keep-all;
     overflow-wrap: break-word;
-    color: #3a2823;
-    background-color: #fffbf6;
+    -webkit-tap-highlight-color: transparent;
   }
 
-  h1, h2, h3, h4, .font-rounded-display {
-    font-family: var(--font-display);
+  /* Jua는 굵기가 하나뿐이라 굵게 하면 뭉개진다. */
+  h1,
+  .font-title {
+    font-family: var(--font-title);
     font-weight: 400;
-    letter-spacing: -0.01em;
-    text-wrap: balance;
   }
-}
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
+  button,
+  a,
+  select,
+  label {
+    cursor: pointer;
+  }
 
-@keyframes ticker-pulse {
-  0%, 100% {
-    transform: translateY(0);
+  button:disabled {
+    cursor: default;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-rosewood);
+    outline-offset: 2px;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-mocha);
     opacity: 1;
   }
-  50% {
-    transform: translateY(-2px);
-    opacity: 0.78;
-  }
 }
 
-.animate-ticker-spin {
-  animation: ticker-pulse 0.14s ease-in-out infinite;
+dialog.sheet {
+  width: 100%;
+  max-width: 480px;
+  max-height: 88dvh;
+  margin: auto auto 0;
+  padding: 24px 20px calc(20px + env(safe-area-inset-bottom));
+  border: 0;
+  border-radius: 28px 28px 0 0;
+  background: var(--color-cream);
+  color: var(--color-ink);
+  overflow-y: auto;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
-  }
-  .animate-ticker-spin {
-    animation: none;
+dialog.sheet::backdrop {
+  background: rgb(58 40 35 / 0.5);
+}
+
+@media (min-width: 768px) {
+  dialog.sheet {
+    margin: auto;
+    border-radius: 28px;
   }
 }

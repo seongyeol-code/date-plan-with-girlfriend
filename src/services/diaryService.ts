@@ -5,74 +5,65 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
   where,
+  type DocumentData,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { DiaryEntry, DiaryFormDraft, RouletteItem } from '../types';
-import { SEED_DIARY_ENTRIES } from '../data/seoulGyeonggiSpots';
-import { validateDiaryDraft } from '../utils/diaryValidation';
+import { db, logFirestoreError } from '../firebase';
+import type { DiaryDraft, DiaryEntry } from '../types';
 
 const LOCAL_DIARY_KEY = 'oneuleodi_couple_diary_v1';
-const LOCAL_ROULETTE_KEY = 'oneuleodi_custom_roulette_v1';
+const LEGACY_ROULETTE_KEY = 'oneuleodi_custom_roulette_v1';
 
-function makeSafeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `${prefix}_${Date.now()}_${rand}`;
+export function makeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function loadLocalDiaryEntries(): DiaryEntry[] {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_DIARY_KEY);
-    if (!raw) {
-      window.localStorage.setItem(LOCAL_DIARY_KEY, JSON.stringify(SEED_DIARY_ENTRIES));
-      return SEED_DIARY_ENTRIES;
-    }
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return parsed as DiaryEntry[];
-    }
-    return SEED_DIARY_ENTRIES;
-  } catch {
-    return SEED_DIARY_ENTRIES;
-  }
+/** 예전 버전이 자동으로 넣어 둔 예시 기록. 직접 고친 적이 있으면 진짜 기록으로 보고 남긴다. */
+export function isUntouchedSample(entry: Pick<DiaryEntry, 'id' | 'createdAtMs' | 'updatedAtMs'>): boolean {
+  return entry.id.startsWith('seed-') && entry.createdAtMs === entry.updatedAtMs;
 }
 
-export function saveLocalDiaryEntries(entries: DiaryEntry[]): void {
-  try {
-    window.localStorage.setItem(LOCAL_DIARY_KEY, JSON.stringify(entries));
-  } catch {
-    // Ignore storage quota errors in restricted browser modes
-  }
+export function byNewest(a: DiaryEntry, b: DiaryEntry): number {
+  return b.visitedDate.localeCompare(a.visitedDate) || b.createdAtMs - a.createdAtMs;
 }
 
-export function loadLocalCustomRoulette(): RouletteItem[] {
+export function loadLocalDiary(): DiaryEntry[] {
   try {
-    const raw = window.localStorage.getItem(LOCAL_ROULETTE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as RouletteItem[]) : [];
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(LOCAL_DIARY_KEY) ?? '[]');
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as DiaryEntry[]).filter((e) => e && typeof e.id === 'string' && !isUntouchedSample(e)).sort(byNewest);
   } catch {
     return [];
   }
 }
 
-export function saveLocalCustomRoulette(items: RouletteItem[]): void {
+/** 저장하지 못하면 예외를 던져서, 화면이 저장된 척하지 않게 한다. */
+export function saveLocalDiary(entries: DiaryEntry[]): void {
   try {
-    window.localStorage.setItem(LOCAL_ROULETTE_KEY, JSON.stringify(items));
+    window.localStorage.setItem(LOCAL_DIARY_KEY, JSON.stringify(entries));
   } catch {
-    // Ignore storage quota errors
+    throw new Error('이 브라우저에 저장할 수 없어요. 저장 공간이나 시크릿 모드를 확인해주세요.');
+  }
+}
+
+/** 예전 버전에서 룰렛에 직접 넣은 동네 이름 */
+export function loadLegacyRouletteLabels(): { label: string; regionGroup: string }[] {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(LEGACY_ROULETTE_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 
 export async function ensureUserProfile(user: User): Promise<void> {
-  const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   try {
     const existing = await getDoc(ref);
@@ -84,219 +75,109 @@ export async function ensureUserProfile(user: User): Promise<void> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
-      const currentName = existing.data()?.displayName;
-      if (currentName !== displayName) {
-        await updateDoc(ref, {
-          displayName,
-          updatedAt: serverTimestamp(),
-        });
-      }
+    } else if (existing.data()?.displayName !== displayName) {
+      await updateDoc(ref, { displayName, updatedAt: serverTimestamp() });
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    logFirestoreError(error, 'write', `users/${user.uid}`);
+    throw error;
   }
 }
 
-function timestampToMs(val: unknown): number {
-  if (val instanceof Timestamp) {
-    return val.toMillis();
-  }
-  if (typeof val === 'number') {
-    return val;
-  }
-  return Date.now();
+function toMs(value: unknown): number {
+  if (value instanceof Timestamp) return value.toMillis();
+  return typeof value === 'number' ? value : Date.now();
 }
 
-export async function fetchCloudDiaryEntries(uid: string): Promise<DiaryEntry[]> {
-  const path = `users/${uid}/diaryEntries`;
-  try {
-    const q = query(
-      collection(db, 'users', uid, 'diaryEntries'),
-      where('ownerId', '==', uid),
-      orderBy('visitedDate', 'desc'),
-      limit(60),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ownerId: String(data.ownerId ?? uid),
-        title: String(data.title ?? ''),
-        visitedDate: String(data.visitedDate ?? ''),
-        regionGroup: data.regionGroup === '경기' ? '경기' : '서울',
-        areaName: String(data.areaName ?? ''),
-        weather: data.weather ?? 'sunny',
-        setting: data.setting ?? 'hybrid',
-        places: Array.isArray(data.places) ? data.places.map(String) : [],
-        rating: Number(data.rating ?? 5),
-        memo: String(data.memo ?? ''),
-        photoKey: data.photoKey ?? 'seongsu',
-        createdAtMs: timestampToMs(data.createdAt),
-        updatedAtMs: timestampToMs(data.updatedAt),
-      } satisfies DiaryEntry;
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function createCloudDiaryEntry(user: User, draft: DiaryFormDraft): Promise<DiaryEntry> {
-  const validation = validateDiaryDraft(draft);
-  if (!validation.valid || !validation.sanitized) {
-    throw new Error('유효하지 않은 다이어리 입력입니다.');
-  }
-
-  await ensureUserProfile(user);
-  const entryId = makeSafeId('diary');
-  const path = `users/${user.uid}/diaryEntries/${entryId}`;
-  const payload = validation.sanitized;
-
-  try {
-    await setDoc(doc(db, 'users', user.uid, 'diaryEntries', entryId), {
-      ownerId: user.uid,
-      title: payload.title,
-      visitedDate: payload.visitedDate,
-      regionGroup: payload.regionGroup,
-      areaName: payload.areaName,
-      weather: payload.weather,
-      setting: payload.setting,
-      places: payload.places,
-      rating: payload.rating,
-      memo: payload.memo,
-      photoKey: payload.photoKey,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-
-  const now = Date.now();
+function toDiaryEntry(uid: string, id: string, data: DocumentData): DiaryEntry {
   return {
-    id: entryId,
-    ownerId: user.uid,
-    ...payload,
-    createdAtMs: now,
-    updatedAtMs: now,
-  };
-}
-
-export async function updateCloudDiaryEntry(
-  uid: string,
-  entryId: string,
-  draft: DiaryFormDraft,
-): Promise<DiaryEntry> {
-  const validation = validateDiaryDraft(draft);
-  if (!validation.valid || !validation.sanitized) {
-    throw new Error('유효하지 않은 다이어리 입력입니다.');
-  }
-
-  const path = `users/${uid}/diaryEntries/${entryId}`;
-  const payload = validation.sanitized;
-
-  try {
-    await updateDoc(doc(db, 'users', uid, 'diaryEntries', entryId), {
-      title: payload.title,
-      visitedDate: payload.visitedDate,
-      regionGroup: payload.regionGroup,
-      areaName: payload.areaName,
-      weather: payload.weather,
-      setting: payload.setting,
-      places: payload.places,
-      rating: payload.rating,
-      memo: payload.memo,
-      photoKey: payload.photoKey,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-
-  const now = Date.now();
-  return {
-    id: entryId,
+    id,
     ownerId: uid,
-    ...payload,
-    createdAtMs: now,
-    updatedAtMs: now,
+    title: String(data.title ?? ''),
+    visitedDate: String(data.visitedDate ?? ''),
+    regionGroup: data.regionGroup === '경기' ? '경기' : '서울',
+    areaName: String(data.areaName ?? ''),
+    weather: data.weather ?? 'sunny',
+    setting: data.setting ?? 'hybrid',
+    places: Array.isArray(data.places) ? data.places.map(String) : [],
+    rating: Number(data.rating ?? 5),
+    memo: String(data.memo ?? ''),
+    photoKey: data.photoKey ?? 'seongsu',
+    createdAtMs: toMs(data.createdAt),
+    updatedAtMs: toMs(data.updatedAt),
   };
 }
 
-export async function deleteCloudDiaryEntry(uid: string, entryId: string): Promise<void> {
-  const path = `users/${uid}/diaryEntries/${entryId}`;
+/** 정렬까지 서버에 맡기면 별도 색인을 만들어야 해서, 순서는 화면에서 맞춘다. */
+function diaryQuery(uid: string) {
+  return query(collection(db, 'users', uid, 'diaryEntries'), where('ownerId', '==', uid), limit(1000));
+}
+
+/** 이어진 상대의 기록. 상대가 새로 남기면 바로 알려준다. */
+export function watchDiary(uid: string, onChange: (entries: DiaryEntry[]) => void, onError: () => void) {
+  return onSnapshot(
+    diaryQuery(uid),
+    (snap) => onChange(snap.docs.map((d) => toDiaryEntry(uid, d.id, d.data()))),
+    (error) => {
+      logFirestoreError(error, 'list', 'users/{partner}/diaryEntries');
+      onError();
+    },
+  );
+}
+
+export async function fetchCloudDiary(uid: string): Promise<DiaryEntry[]> {
   try {
-    await deleteDoc(doc(db, 'users', uid, 'diaryEntries', entryId));
+    const snap = await getDocs(diaryQuery(uid));
+    return snap.docs.map((d) => toDiaryEntry(uid, d.id, d.data()));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    logFirestoreError(error, 'list', `users/${uid}/diaryEntries`);
+    throw error;
   }
 }
 
-export async function fetchCloudRouletteItems(uid: string): Promise<RouletteItem[]> {
-  const path = `users/${uid}/rouletteItems`;
-  try {
-    const q = query(
-      collection(db, 'users', uid, 'rouletteItems'),
-      where('ownerId', '==', uid),
-      limit(20),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        label: String(data.label ?? ''),
-        regionGroup: data.regionGroup === '경기' ? '경기' : '서울',
-        areaName: data.regionGroup === '경기' ? '경기' : '서울',
-        setting: data.setting ?? 'hybrid',
-        category: data.category ?? '복합코스',
-        isCustom: true,
-      } satisfies RouletteItem;
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+/** 규칙이 정해진 필드만 받으므로 필요한 것만 골라 보낸다. */
+function payload(draft: DiaryDraft) {
+  const { title, visitedDate, regionGroup, areaName, weather, setting, places, rating, memo, photoKey } = draft;
+  return { title, visitedDate, regionGroup, areaName, weather, setting, places, rating, memo, photoKey };
 }
 
-export async function addCloudRouletteItem(
-  user: User,
-  item: Omit<RouletteItem, 'id' | 'isCustom'>,
-): Promise<RouletteItem> {
-  await ensureUserProfile(user);
-  const itemId = makeSafeId('roulette');
-  const path = `users/${user.uid}/rouletteItems/${itemId}`;
-  const cleanLabel = item.label.trim().slice(0, 60);
-
+export async function createCloudDiary(uid: string, id: string, draft: DiaryDraft): Promise<void> {
   try {
-    await setDoc(doc(db, 'users', user.uid, 'rouletteItems', itemId), {
-      ownerId: user.uid,
-      label: cleanLabel,
-      regionGroup: item.regionGroup,
-      setting: item.setting,
-      category: item.category,
+    await setDoc(doc(db, 'users', uid, 'diaryEntries', id), {
+      ownerId: uid,
+      ...payload(draft),
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    logFirestoreError(error, 'create', `users/${uid}/diaryEntries/${id}`);
+    throw error;
   }
-
-  return {
-    id: itemId,
-    label: cleanLabel,
-    regionGroup: item.regionGroup,
-    areaName: item.areaName,
-    setting: item.setting,
-    category: item.category,
-    isCustom: true,
-  };
 }
 
-export async function removeCloudRouletteItem(uid: string, itemId: string): Promise<void> {
-  const path = `users/${uid}/rouletteItems/${itemId}`;
+export async function updateCloudDiary(uid: string, id: string, draft: DiaryDraft): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'users', uid, 'rouletteItems', itemId));
+    await updateDoc(doc(db, 'users', uid, 'diaryEntries', id), { ...payload(draft), updatedAt: serverTimestamp() });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    logFirestoreError(error, 'update', `users/${uid}/diaryEntries/${id}`);
+    throw error;
+  }
+}
+
+/** 내용은 그대로 두고 수정 시각만 새로 적는다. */
+export async function touchCloudDiary(uid: string, id: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'diaryEntries', id), { updatedAt: serverTimestamp() });
+  } catch (error) {
+    logFirestoreError(error, 'update', `users/${uid}/diaryEntries/${id}`);
+  }
+}
+
+export async function deleteCloudDiary(uid: string, id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'diaryEntries', id));
+  } catch (error) {
+    logFirestoreError(error, 'delete', `users/${uid}/diaryEntries/${id}`);
+    throw error;
   }
 }

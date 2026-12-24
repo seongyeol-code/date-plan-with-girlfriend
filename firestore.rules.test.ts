@@ -1,51 +1,273 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
+import { FirestoreSimulator, PermissionDenied, SERVER_TIME, timestamp, type Auth, type Doc, type Write } from './rules-test/simulator';
 
-const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
-const draftPath = path.resolve(process.cwd(), 'DRAFT_firestore.rules');
-const activeRulesFile = fs.existsSync(rulesPath) ? rulesPath : draftPath;
-const rulesContent = fs.readFileSync(activeRulesFile, 'utf8');
+const rules = fs.readFileSync(new URL('./firestore.rules', import.meta.url), 'utf8');
+const user = (uid: string, email_verified = true): Auth => ({ uid, token: { email_verified } });
+const [me, partner, stranger] = [user('me'), user('partner'), user('stranger')];
+const HOUR = 3_600_000;
+const CODE = 'ABCD2345';
 
-test('Dirty Dozen security invariants are enforced in Firestore security rules', () => {
-  // 1. Default-deny catch-all at top
-  assert.match(rulesContent, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
+let db: FirestoreSimulator;
+const allow = (run: () => unknown) => assert.doesNotThrow(run);
+const deny = (run: () => unknown) => assert.throws(run, PermissionDenied);
+const set = (auth: Auth | null, path: string, data: Doc) => db.commit(auth, [{ type: 'set', path, data }]);
+const update = (auth: Auth | null, path: string, data: Doc) => db.commit(auth, [{ type: 'update', path, data }]);
+const remove = (auth: Auth | null, path: string) => db.commit(auth, [{ type: 'delete', path }]);
 
-  // 2. Email verified check for writes
-  assert.match(rulesContent, /request\.auth\.token\.email_verified == true/);
+const profile = (uid: string): Doc => ({ ownerId: uid, displayName: uid, createdAt: SERVER_TIME, updatedAt: SERVER_TIME });
+const diary = (uid: string, more: Doc = {}): Doc => ({
+  ownerId: uid, title: '서촌 데이트', visitedDate: '2026-12-24', regionGroup: '서울', areaName: '서촌', weather: 'cold',
+  setting: 'indoor', places: ['대림미술관'], rating: 5, memo: '', photoKey: 'seochon', createdAt: SERVER_TIME, updatedAt: SERVER_TIME, ...more,
+});
+const photo = (uid: string, image = 'data:image/jpeg;base64,AA'): Doc => ({ ownerId: uid, image, updatedAt: SERVER_TIME });
+const planner = (uid: string, more: Doc = {}): Doc => ({
+  ownerId: uid, savedCourseIds: ['a'], plans: [], firstMetDate: '', taste: '', roulette: { 서울: [], 경기: [] }, updatedAt: SERVER_TIME, ...more,
+});
+const plan = (uid: string, more: Doc = {}): Doc => ({
+  courseId: 'c', date: '2026-12-25', title: '서촌', regionGroup: '서울', areaName: '서촌', setting: 'indoor', photoKey: 'seochon',
+  duration: '', tip: '', stops: [], createdBy: uid, updatedAt: SERVER_TIME, ...more,
+});
+const link = (uid: string, coupleId = 'c1'): Doc => ({ ownerId: uid, coupleId, updatedAt: SERVER_TIME });
 
-  // 3. Strict ID validation regex
-  assert.match(rulesContent, /id\.matches\('\^\[a-zA-Z0-9_\\\\-\]\+\$'\)/);
+const invitation = (uid: string, more: { couple?: Doc; invite?: Doc; code?: string; id?: string } = {}): Write[] => {
+  const code = more.code ?? CODE;
+  const id = more.id ?? 'c1';
+  return [
+    { type: 'set', path: `couples/${id}`, data: { members: [uid], names: { [uid]: '성열' }, status: 'waiting', inviteCode: code, firstMetDate: '', createdAt: SERVER_TIME, updatedAt: SERVER_TIME, ...more.couple } },
+    { type: 'set', path: `invites/${code}`, data: { ownerId: uid, ownerName: '성열', coupleId: id, createdAt: SERVER_TIME, expiresAt: timestamp(db.now + 24 * HOUR), ...more.invite } },
+    { type: 'set', path: `users/${uid}/couple/main`, data: link(uid, id) },
+  ];
+};
+const joining = (uid: string, more: Doc = {}): Write[] => [
+  { type: 'update', path: 'couples/c1', data: { members: ['me', uid], [`names.${uid}`]: '두빈', status: 'active', updatedAt: SERVER_TIME, ...more } },
+  { type: 'set', path: `users/${uid}/couple/main`, data: link(uid) },
+];
+function connect() {
+  db.commit(me, invitation('me'));
+  db.commit(partner, joining('partner'));
+}
 
-  // 4. Master gate parent check on subcollections
-  assert.match(rulesContent, /exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\)/);
+beforeEach(() => {
+  db = new FirestoreSimulator(rules);
+  for (const u of [me, partner, stranger]) {
+    set(u, `users/${u.uid}`, profile(u.uid));
+    set(u, `users/${u.uid}/diaryEntries/d1`, diary(u.uid));
+    set(u, `users/${u.uid}/diaryPhotos/d1`, photo(u.uid));
+    set(u, `users/${u.uid}/planner/main`, planner(u.uid));
+  }
+});
 
-  // 5. Shadow field protection with hasAll + hasOnly
-  assert.match(rulesContent, /data\.keys\(\)\.hasAll\(/);
-  assert.match(rulesContent, /data\.keys\(\)\.hasOnly\(/);
+test('내 기록: 나만 읽고 쓰며, 형식이 틀리면 거부한다', () => {
+  allow(() => db.get(me, 'users/me/diaryEntries/d1'));
+  allow(() => db.list(me, 'users/me/diaryEntries', { ownerId: 'me' }));
+  deny(() => db.list(me, 'users/me/diaryEntries')); // 조건 없는 전체 조회
+  for (const other of [null, stranger]) {
+    deny(() => db.get(other, 'users/me/diaryEntries/d1'));
+    deny(() => db.list(other, 'users/me/diaryEntries', { ownerId: 'me' }));
+    deny(() => db.get(other, 'users/me'));
+    deny(() => db.get(other, 'users/me/diaryPhotos/d1'));
+    deny(() => db.get(other, 'users/me/planner/main'));
+    deny(() => remove(other, 'users/me/diaryEntries/d1'));
+    deny(() => set(other, 'users/me/diaryEntries/x', diary('me')));
+  }
+  const bad: Doc[] = [
+    { ownerId: 'stranger' }, { isAdmin: true }, { createdAt: timestamp(0) }, { rating: 99 }, { rating: 4.5 }, { memo: 'a'.repeat(1001) },
+    { places: Array(9).fill('a') }, { places: [] }, { places: [1] }, { regionGroup: '부산' }, { visitedDate: '2026/12/17' }, { title: '' },
+  ];
+  for (const more of bad) deny(() => set(me, 'users/me/diaryEntries/x', diary('me', more)));
+  deny(() => set(me, 'users/me/diaryEntries/evil!id', diary('me')));
+  deny(() => set(user('me', false), 'users/me/diaryEntries/x', diary('me')));
+  deny(() => set(user('new'), 'users/new/diaryEntries/x', diary('new'))); // 프로필 문서가 먼저 있어야 한다
+  allow(() => update(me, 'users/me/diaryEntries/d1', { memo: '좋았다', updatedAt: SERVER_TIME }));
+  deny(() => update(me, 'users/me/diaryEntries/d1', { createdAt: SERVER_TIME, updatedAt: SERVER_TIME, ownerId: 'partner' }));
+  for (const more of [{ rating: 99 }, { title: '' }, { extra: 1 }, { updatedAt: timestamp(0) }] as Doc[]) {
+    deny(() => update(me, 'users/me/diaryEntries/d1', { updatedAt: SERVER_TIME, ...more }));
+  }
+  deny(() => set(me, 'users/me/diaryEntries/x', diary('me', { updatedAt: timestamp(0) })));
+  allow(() => remove(me, 'users/me/diaryEntries/d1'));
+});
 
-  // 6. Strict server timestamp checks
-  assert.match(rulesContent, /incoming\(\)\.createdAt == request\.time/);
-  assert.match(rulesContent, /incoming\(\)\.updatedAt == request\.time/);
+test('찜과 사진: 크기 제한이 앱과 같다', () => {
+  allow(() => set(me, 'users/me/diaryPhotos/d2', photo('me', 'a'.repeat(900_000))));
+  deny(() => set(me, 'users/me/diaryPhotos/d2', photo('me', 'a'.repeat(900_001))));
+  allow(() => set(me, 'users/me/planner/main', planner('me', { firstMetDate: '2026-01-01' })));
+  deny(() => set(me, 'users/me/planner/other', planner('me')));
+  deny(() => set(me, 'users/me/planner/main', planner('me', { firstMetDate: '작년' })));
+  deny(() => set(me, 'users/me/planner/main', planner('me', { taste: 'a'.repeat(201) })));
+  deny(() => set(me, 'users/me/planner/main', planner('me', { savedCourseIds: Array(61).fill('a') })));
+  deny(() => set(me, 'users/me/planner/main', planner('me', { updatedAt: timestamp(0) })));
+  deny(() => set(me, 'users/me/diaryPhotos/d2', { ...photo('me'), updatedAt: timestamp(0) }));
+  deny(() => set(user('new'), 'users/new/planner/main', planner('new')));
+  deny(() => set(user('new'), 'users/new/diaryPhotos/d1', photo('new')));
+  allow(() => remove(me, 'users/me/diaryPhotos/d1'));
+});
 
-  // 7. Immutable ownerId & createdAt on updates
-  assert.match(rulesContent, /incoming\(\)\.ownerId == existing\(\)\.ownerId/);
-  assert.match(rulesContent, /incoming\(\)\.createdAt == existing\(\)\.createdAt/);
+test('초대: 만든 사람만 코드를 만들고, 거짓 연결은 만들 수 없다', () => {
+  allow(() => db.commit(me, invitation('me')));
+  allow(() => db.get(partner, `invites/${CODE}`));
+  deny(() => db.get(null, `invites/${CODE}`));
+  deny(() => db.list(partner, 'invites', { ownerId: 'me' }));
+  deny(() => db.list(partner, 'couples'));
+  deny(() => db.get(partner, 'couples/c1')); // 들어오기 전에는 내용을 볼 수 없다
+  deny(() => remove(partner, `invites/${CODE}`));
+  deny(() => update(me, `invites/${CODE}`, { expiresAt: timestamp(db.now + 99 * HOUR) }));
 
-  // 8. Action-based affectedKeys().hasOnly() on updates
-  assert.match(rulesContent, /incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(/);
+  const other = { code: 'WXYZ6789', id: 'c2' };
+  deny(() => db.commit(me, invitation('me', { ...other, couple: { members: ['me', 'stranger'] } })));
+  deny(() => db.commit(me, invitation('me', { ...other, couple: { members: ['stranger'], names: { stranger: 'x' } } })));
+  deny(() => db.commit(me, invitation('me', { ...other, couple: { status: 'active' } })));
+  deny(() => db.commit(me, invitation('me', { ...other, invite: { expiresAt: timestamp(db.now + 26 * HOUR) } })));
+  deny(() => db.commit(me, invitation('me', { ...other, invite: { coupleId: 'c1' } })));
+  deny(() => db.commit(me, invitation('me', { ...other, code: 'short' })));
+  const badCouples: Doc[] = [
+    { extra: 1 }, { status: 'ended' }, { status: 'x' }, { firstMetDate: '작년' }, { createdAt: timestamp(0) }, { updatedAt: timestamp(0) },
+    { names: { me: '' } }, { names: { me: 'a'.repeat(21) } }, { names: { me: '성열', partner: '두빈' } }, { names: {} }, { inviteCode: 'ABCD2345' },
+  ];
+  for (const couple of badCouples) deny(() => db.commit(me, invitation('me', { ...other, couple })));
+  const badInvites: Doc[] = [
+    { extra: 1 }, { ownerName: '' }, { ownerName: 'a'.repeat(21) }, { createdAt: timestamp(0) }, { expiresAt: timestamp(db.now - 1) }, { expiresAt: '내일' },
+  ];
+  for (const invite of badInvites) deny(() => db.commit(me, invitation('me', { ...other, invite })));
+  deny(() => db.commit(me, invitation('me', { ...other, id: 'bad id!' })));
+  deny(() => db.commit(me, invitation('me', other).slice(0, 1))); // 초대 없이 연결만
+  deny(() => db.commit(me, invitation('me', other).slice(1))); // 연결 없이 초대만
+  deny(() => set(me, 'invites/WXYZ6789', { ownerId: 'me', ownerName: '성열', coupleId: 'c1', createdAt: SERVER_TIME, expiresAt: timestamp(db.now + HOUR) })); // 한 연결에 두 번째 코드
+  deny(() => db.commit(user('me', false), invitation('me', other)));
+  deny(() => db.commit(user('new'), invitation('new', other))); // 프로필 문서가 먼저 있어야 한다
+  allow(() => db.commit(stranger, invitation('stranger', other)));
+  deny(() => set(stranger, 'users/me/couple/main', link('me', 'c2'))); // 남의 연결을 자기 쪽으로 돌리기
+  for (const more of [{ ownerId: 'stranger' }, { extra: 1 }, { updatedAt: timestamp(0) }, { coupleId: '' }] as Doc[]) {
+    deny(() => set(me, 'users/me/couple/main', { ...link('me'), ...more }));
+  }
+  deny(() => set(me, 'users/me/couple/second', link('me')));
+  deny(() => remove(stranger, 'users/me/couple/main'));
+  other.code = 'QRST6789';
+  deny(() => db.commit(stranger, invitation('stranger', { ...other, id: 'c3', invite: { ownerId: 'me' } })));
+  deny(() => set(stranger, 'invites/WXYZ6789', { ownerId: 'stranger', ownerName: 'x', coupleId: 'c1', createdAt: SERVER_TIME, expiresAt: timestamp(db.now + HOUR) }));
+});
 
-  // 9. Secure list queries explicitly evaluate resource.data / existing()
-  assert.match(rulesContent, /allow list:[\s\S]*existing\(\)\.ownerId == request\.auth\.uid/);
+test('들어오기: 유효한 초대에 자기 자신만, 한 명만 들어온다', () => {
+  db.commit(me, invitation('me'));
+  deny(() => db.commit(me, joining('me')));
+  deny(() => db.commit(stranger, joining('partner')));
+  deny(() => db.commit(partner, joining('partner', { members: ['partner'] })));
+  deny(() => db.commit(partner, joining('partner', { members: ['me', 'partner', 'stranger'] })));
+  deny(() => db.commit(partner, joining('partner', { 'names.me': '바꿔치기' })));
+  deny(() => db.commit(partner, joining('partner', { firstMetDate: '2020-01-01' })));
+  deny(() => db.commit(partner, joining('partner', { status: 'waiting' })));
+  deny(() => db.commit(partner, joining('partner', { status: 'ended' })));
+  deny(() => db.commit(partner, joining('partner', { members: ['partner', 'me'] })));
+  deny(() => db.commit(partner, joining('partner', { 'names.partner': '' })));
+  deny(() => db.commit(partner, joining('partner', { updatedAt: timestamp(0) })));
+  deny(() => db.commit(user('partner', false), joining('partner')));
+  deny(() => update(partner, 'couples/c1', { status: 'ended', updatedAt: SERVER_TIME }));
+  deny(() => set(partner, 'users/partner/couple/main', link('partner'))); // 들어오지 않고 가리키기만 하기
 
-  // 10. Bounded array & element type check for places
-  assert.match(rulesContent, /data\.places\.size\(\) <= 8/);
-  assert.match(rulesContent, /data\.places\[0\] is string/);
+  const saved = db.now;
+  db.now = saved + 25 * HOUR;
+  deny(() => db.commit(partner, joining('partner')));
+  db.now = saved + 23 * HOUR;
+  allow(() => db.commit(partner, joining('partner')));
+  deny(() => db.commit(stranger, joining('stranger')));
+});
 
-  // 11. Rating bounds 1..5
-  assert.match(rulesContent, /data\.rating >= 1[\s\S]*data\.rating <= 5/);
+test('이어지면 서로의 다이어리와 사진을 읽기만 한다. 찜과 취향은 보이지 않는다', () => {
+  deny(() => db.get(me, 'users/partner/diaryEntries/d1'));
+  connect();
+  for (const [a, b] of [[me, 'partner'], [partner, 'me']] as const) {
+    allow(() => db.get(a, `users/${b}/diaryEntries/d1`));
+    allow(() => db.list(a, `users/${b}/diaryEntries`, { ownerId: b }));
+    allow(() => db.get(a, `users/${b}/diaryPhotos/d1`));
+    deny(() => db.list(a, `users/${b}/diaryEntries`));
+    deny(() => db.get(a, `users/${b}/planner/main`));
+    deny(() => db.get(a, `users/${b}`));
+    deny(() => db.get(a, `users/${b}/couple/main`));
+    deny(() => update(a, `users/${b}/diaryEntries/d1`, { memo: '몰래', updatedAt: SERVER_TIME }));
+    deny(() => remove(a, `users/${b}/diaryEntries/d1`));
+    deny(() => set(a, `users/${b}/diaryPhotos/d1`, photo(b)));
+    deny(() => remove(a, `users/${b}/diaryPhotos/d1`));
+  }
+  for (const who of ['me', 'partner']) {
+    deny(() => db.get(stranger, `users/${who}/diaryEntries/d1`));
+    deny(() => db.list(stranger, `users/${who}/diaryEntries`, { ownerId: who }));
+    deny(() => db.get(stranger, `users/${who}/diaryPhotos/d1`));
+  }
+  deny(() => db.get(stranger, 'couples/c1'));
+});
 
-  // 12. Valid date regex YYYY-MM-DD
-  assert.match(rulesContent, /data\.visitedDate\.matches\('\^\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}\$'\)/);
+test('함께 쓰는 일정: 두 사람 모두 고치고 지우며, 남은 못 본다', () => {
+  db.commit(me, invitation('me'));
+  deny(() => set(me, 'couples/c1/plans/p0', plan('me'))); // 아직 혼자일 때
+  db.commit(partner, joining('partner'));
+  allow(() => set(me, 'couples/c1/plans/p1', plan('me')));
+  allow(() => db.list(partner, 'couples/c1/plans'));
+  allow(() => update(partner, 'couples/c1/plans/p1', { date: '2026-12-26', updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'couples/c1/plans/p1', { createdBy: 'partner', updatedAt: SERVER_TIME }));
+  deny(() => set(partner, 'couples/c1/plans/p2', plan('me')));
+  deny(() => set(partner, 'couples/c1/plans/p2', plan('partner', { date: '내일' })));
+  const badPlans: Doc[] = [
+    { extra: 1 }, { title: '' }, { title: 'a'.repeat(81) }, { courseId: 'a'.repeat(81) }, { regionGroup: '부산' }, { areaName: 'a'.repeat(41) },
+    { setting: 'x' }, { photoKey: 'x' }, { duration: 'a'.repeat(41) }, { tip: 'a'.repeat(401) }, { stops: Array(7).fill({}) }, { stops: 'x' }, { updatedAt: timestamp(0) },
+  ];
+  for (const more of badPlans) {
+    deny(() => set(partner, 'couples/c1/plans/p2', plan('partner', more)));
+    deny(() => update(partner, 'couples/c1/plans/p1', { updatedAt: SERVER_TIME, ...more }));
+  }
+  deny(() => set(partner, 'couples/c1/plans/bad!id', plan('partner')));
+  for (const run of [
+    () => db.list(stranger, 'couples/c1/plans'),
+    () => db.get(stranger, 'couples/c1/plans/p1'),
+    () => set(stranger, 'couples/c1/plans/p3', plan('stranger')),
+    () => remove(stranger, 'couples/c1/plans/p1'),
+  ]) deny(run);
+  allow(() => remove(partner, 'couples/c1/plans/p1'));
+
+  allow(() => update(partner, 'couples/c1', { firstMetDate: '2026-01-01', updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'couples/c1', { firstMetDate: '언젠가', updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'couples/c1', { members: ['partner'], updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'couples/c1', { 'names.me': '바꿔치기', updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'couples/c1', { status: 'waiting', updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'couples/c1', { status: 'ended', firstMetDate: '2020-01-01', updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'couples/c1', { firstMetDate: '2026-01-01', updatedAt: timestamp(0) }));
+  deny(() => update(stranger, 'couples/c1', { firstMetDate: '2026-01-01', updatedAt: SERVER_TIME }));
+  deny(() => update(stranger, 'couples/c1', { status: 'ended', updatedAt: SERVER_TIME }));
+  deny(() => remove(me, 'couples/c1'));
+});
+
+test('끊으면 두 사람 모두 상대 기록을 바로 못 읽고, 일정만 가져갈 수 있다', () => {
+  for (const [who, other] of [[me, partner], [partner, me]] as const) {
+    db = new FirestoreSimulator(rules);
+    for (const u of [me, partner]) {
+      set(u, `users/${u.uid}`, profile(u.uid));
+      set(u, `users/${u.uid}/diaryEntries/d1`, diary(u.uid));
+    }
+    connect();
+    set(me, 'couples/c1/plans/p1', plan('me'));
+    allow(() => update(who, 'couples/c1', { status: 'ended', updatedAt: SERVER_TIME }));
+    for (const [a, b] of [[who, other], [other, who]] as const) {
+      deny(() => db.get(a, `users/${b.uid}/diaryEntries/d1`));
+      deny(() => db.list(a, `users/${b.uid}/diaryEntries`, { ownerId: b.uid }));
+      allow(() => db.list(a, 'couples/c1/plans'));
+      deny(() => set(a, 'couples/c1/plans/p2', plan(a.uid)));
+    }
+    deny(() => update(who, 'couples/c1', { status: 'active', updatedAt: SERVER_TIME }));
+    deny(() => db.commit(partner, joining('partner')));
+    allow(() => remove(who, `users/${who.uid}/couple/main`));
+    deny(() => db.get(other, `users/${who.uid}/diaryEntries/d1`));
+  }
+});
+
+test('상대가 다른 연결로 옮겨 가면 예전 연결로는 읽을 수 없다', () => {
+  connect();
+  db.commit(me, invitation('me', { code: 'WXYZ6789', id: 'c2' }));
+  deny(() => db.get(partner, 'users/me/diaryEntries/d1'));
+});
+
+test('정해 두지 않은 곳은 모두 막혀 있다', () => {
+  for (const path of ['anything/x', 'users/me/secret/x', 'couples/c1/other/x']) {
+    deny(() => db.get(me, path));
+    deny(() => set(me, path, { a: 1 }));
+  }
 });
