@@ -83,6 +83,8 @@ function AppShell() {
     return WEATHER_REGIONS.some((r) => r.key === saved) ? (saved as string) : WEATHER_REGIONS[0].key;
   });
   const [filter, setFilter] = useState(NO_FILTER);
+  /** 오늘 화면에서 "다른 코스"를 누른 횟수. 날짜나 동네가 바뀌면 처음으로 돌아간다. */
+  const [turn, setTurn] = useState({ key: '', count: 0 });
   const [aiCourse, setAiCourse] = useState<Course | null>(loadAiCourse);
 
   const weather = useWeather(regionKey);
@@ -128,10 +130,15 @@ function AppShell() {
 
   function renderView() {
     switch (route.view) {
-      case 'today':
+      case 'today': {
+        const turnKey = `${today} ${regionKey}`;
+        const count = turn.key === turnKey ? turn.count : 0;
         return (
           <TodayView
             today={today}
+            turn={count}
+            onTurn={() => setTurn({ key: turnKey, count: count + 1 })}
+            been={data.loading ? null : [...allEntries, ...couple.plans]}
             regionKey={regionKey}
             onRegionChange={(key) => {
               setRegionKey(key);
@@ -143,6 +150,7 @@ function AppShell() {
             go={go}
           />
         );
+      }
       case 'courses':
         return (
           <CoursesView filter={filter} onFilter={setFilter} savedIds={planner.savedCourseIds} onToggleSaved={onToggleSaved} go={go} />

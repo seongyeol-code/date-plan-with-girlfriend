@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ALL_COURSES, CURATED_COURSES, WEATHER_REGIONS, defaultDistricts } from '../data/courses';
+import { ALL_COURSES, CURATED_COURSES, USUAL_DISTRICTS, WEATHER_REGIONS, defaultDistricts } from '../data/courses';
 import { cleanCode, givenName, isInviteCode, makeInviteCode, showCode, withAnd } from './couple';
-import { courseForDistrict, courseFromAi, filterCourses, pickTodayCourse, planFromCourse, todayHeadline } from './courses';
+import { courseForDistrict, courseFromAi, filterCourses, pickNewPlace, pickTodayCourse, planFromCourse, todayCourses, todayHeadline } from './courses';
 import { WEATHER_HEADLINES } from '../data/headlines';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
 import { splitPlaces, validateDiary } from './diary';
@@ -71,6 +71,42 @@ test('오늘의 문구: 코스와 날씨에 맞게 바뀌고, 두 줄 안에 들
     const course = pickTodayCourse(ALL_COURSES, place, null, '2026-12-24');
     assert.equal(todayHeadline(course, null, '2026-12-24'), course.hook);
   }
+});
+
+test('자주 가는 동네는 어떤 날씨에도 고를 코스가 셋 이상이고, 다른 코스를 누르면 모두 돌아본다', () => {
+  for (const name of USUAL_DISTRICTS) {
+    const place = WEATHER_REGIONS.find((r) => r.district === name);
+    assert.ok(place, name);
+    for (const w of WEATHERS) {
+      const pool = todayCourses(ALL_COURSES, place, w);
+      assert.ok(pool.length >= 3, `${name} ${w} ${pool.length}`);
+      const seen: string[] = pool.map((_, turn) => pickTodayCourse(ALL_COURSES, place, w, '2026-12-24', turn).id);
+      assert.equal(new Set(seen).size, pool.length);
+      const lines = pool.map((c) => todayHeadline(c, w, '2026-12-24', 1));
+      assert.equal(new Set(lines).size, pool.length, lines.join(', '));
+      assert.equal(pickTodayCourse(ALL_COURSES, place, w, '2026-12-24', pool.length).id, seen[0]);
+    }
+  }
+});
+
+test('안 가본 동네: 지금 고른 곳, 자주 가는 곳, 다녀온 곳은 빼고 날씨에 맞게 고른다', () => {
+  const current = WEATHER_REGIONS.find((r) => r.district === '하남시') ?? WEATHER_REGIONS[0];
+  const pick = (been: { title: string; areaName: string }[], day: number) =>
+    pickNewPlace(ALL_COURSES, WEATHER_REGIONS, current, USUAL_DISTRICTS, been, 'cold', addDays('2026-12-24', day));
+  const been = [
+    { title: '행궁동 한옥 산책', areaName: '행궁동' },
+    { title: '우리끼리 붙인 제목', areaName: '팔당' },
+  ];
+  const seen = new Set<string>();
+  for (let i = 0; i < 40; i += 1) {
+    const course = pick(been, i);
+    assert.ok(course);
+    assert.ok(!['하남시', '수원시', '남양주시', ...USUAL_DISTRICTS].includes(course.district), course.district);
+    assert.ok(course.bestWeather.includes('cold'));
+    seen.add(course.district);
+  }
+  assert.equal(seen.size, 20 - 7);
+  assert.equal(pick(ALL_COURSES.map((c) => ({ title: c.name, areaName: c.areaName })), 0), null);
 });
 
 test('코스 필터: 지역, 실내외, 검색, 찜', () => {
