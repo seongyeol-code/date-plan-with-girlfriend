@@ -117,6 +117,37 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPlanner(data, userId) {
+      return data.keys().hasAll(['ownerId', 'savedCourseIds', 'plans', 'firstMetDate', 'taste', 'roulette', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'savedCourseIds', 'plans', 'firstMetDate', 'taste', 'roulette', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.savedCourseIds is list
+        && data.savedCourseIds.size() <= 60
+        && data.plans is list
+        && data.plans.size() <= 20
+        && data.firstMetDate is string
+        && (data.firstMetDate == '' || data.firstMetDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+        && data.taste is string
+        && data.taste.size() <= 200
+        && data.roulette is map
+        && data.roulette.keys().hasOnly(['서울', '경기'])
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiaryPhoto(data, userId) {
+      return data.keys().hasAll(['ownerId', 'image', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'image', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.image is string
+        && data.image.size() >= 1
+        && data.image.size() <= 900000
+        && data.updatedAt is timestamp;
+    }
+
     // Collection 1: /users/{userId}
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -176,6 +207,43 @@ service cloud.firestore {
           && isValidId(entryId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid;
+      }
+
+      // Collection 4: /users/{userId}/planner/main (찜, 일정, 기념일, 취향, 룰렛 후보)
+      match /planner/{docId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && docId == 'main'
+          && isOwner(userId);
+        allow list: if false;
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && docId == 'main'
+          && isOwner(userId)
+          && isValidPlanner(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow delete: if false;
+      }
+
+      // Collection 5: /users/{userId}/diaryPhotos/{entryId} (다이어리 기록에 붙인 사진)
+      match /diaryPhotos/{entryId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId);
+        allow list: if false;
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && isValidDiaryPhoto(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId);
       }
 
       // Collection 3: /users/{userId}/rouletteItems/{itemId}

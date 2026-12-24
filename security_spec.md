@@ -9,6 +9,9 @@
 5. **Temporal Integrity**: `createdAt == request.time` on `create`, and `updatedAt == request.time` on `create` and `update`.
 6. **Strict Schema & Size Guards**: Every string has bounded length (`maxLength`), every array is bounded (`1..8`), all IDs match `^[a-zA-Z0-9_\-]+$`, and no unapproved shadow fields are accepted (`hasOnly`).
 
+7. **Planner**: `/users/{userId}/planner/main` holds saved courses, upcoming dates, the first-met date, taste and roulette pool. Only the owner can read or write it, list sizes are bounded, and no other document id is accepted.
+8. **Diary Photos**: `/users/{userId}/diaryPhotos/{entryId}` stores one resized photo per diary entry. Only the owner can read, write or delete it, and `image` is limited to 900,000 characters.
+
 ## 2. The "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 
 1. **Unauthenticated Read**: `GET /users/uid1/diaryEntries/e1` with `auth = null`.

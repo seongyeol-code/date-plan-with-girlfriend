@@ -1,0 +1,209 @@
+import { useState } from 'react';
+import { ChevronRight, Plus } from 'lucide-react';
+import type { Route } from '../hooks/useRoute';
+import type { DatePlan, DiaryEntry } from '../types';
+import { ddayLabel, daysTogether, isIsoDate, planDateLabel, shortDate, upcomingAnniversaries } from '../utils/dates';
+import { EntryPhoto } from './EntryPhoto';
+import { button, CoursePhoto, Mascot, Sheet } from './ui';
+
+interface Props {
+  today: string;
+  signedIn: boolean;
+  loading: boolean;
+  plans: DatePlan[];
+  entries: DiaryEntry[];
+  firstMetDate: string;
+  onFirstMetDate: (date: string) => void;
+  onAuth: () => void;
+  loadPhoto: (id: string) => Promise<string | null>;
+  photoVersion: number;
+  go: (route: Route) => void;
+}
+
+export function UsView(props: Props) {
+  const { today, signedIn, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, go } = props;
+  const [editingMet, setEditingMet] = useState(false);
+  const [met, setMet] = useState(firstMetDate);
+  const [next, ...later] = plans;
+  const anniversaries = upcomingAnniversaries(today, firstMetDate, 2);
+  const box = 'flex flex-col gap-0.5 px-3.5 py-3 rounded-[18px] border border-line bg-white text-left';
+
+  return (
+    <div className="flex flex-col gap-6">
+      <header className="flex items-center justify-between">
+        <h1 className="text-[32px] leading-10">두빈과 나</h1>
+        <button type="button" onClick={onAuth} className={button.pill}>
+          {signedIn ? '로그아웃' : 'Google 로그인'}
+        </button>
+      </header>
+
+      <div className="grid gap-6 md:grid-cols-2 md:items-start">
+        {next ? (
+          <section aria-label="다음 데이트" className="flex flex-col gap-4 p-[18px] rounded-3xl bg-blush">
+            <div className="flex items-center gap-3.5">
+              <div className="flex flex-col flex-1 gap-1 min-w-0">
+                <p className="text-[15px] font-semibold text-rosewood">{planDateLabel(next.date, today)}</p>
+                <h2 className="font-title text-[23px] leading-[30px]">{next.title}</h2>
+              </div>
+              <CoursePhoto photoKey={next.photoKey} decorative className="size-18 rounded-[18px] shrink-0" />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button type="button" onClick={() => go({ view: 'plan', id: next.id })} className={`${button.soft} bg-white!`}>
+                코스 보기
+              </button>
+              <button
+                type="button"
+                onClick={() => go({ view: 'record', id: next.id })}
+                className={`${button.primary} min-h-12! rounded-2xl! text-base!`}
+              >
+                다녀왔어요
+              </button>
+            </div>
+            {later.length > 0 && (
+              <ul className="flex flex-col">
+                {later.map((plan) => (
+                  <li key={plan.id}>
+                    <button
+                      type="button"
+                      onClick={() => go({ view: 'plan', id: plan.id })}
+                      className="flex items-center justify-between gap-2 w-full min-h-11 text-left text-[15px]"
+                    >
+                      <span className="truncate">
+                        <span className="font-semibold">{shortDate(plan.date, today)}</span> {plan.title}
+                      </span>
+                      <ChevronRight aria-hidden="true" className="size-5 shrink-0 text-mocha" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        ) : (
+          <section aria-label="다음 데이트" className="flex items-center gap-4 p-[18px] rounded-3xl bg-blush">
+            <Mascot variant="date" className="size-20 rounded-[20px]!" />
+            <div className="flex flex-col items-start gap-2">
+              <p className="text-base leading-6">아직 잡은 데이트가 없어요.</p>
+              <button type="button" onClick={() => go({ view: 'courses' })} className={button.pill}>
+                코스 고르러 가기
+              </button>
+            </div>
+          </section>
+        )}
+
+        <section aria-label="기념일" className="grid grid-cols-3 gap-2.5">
+          {anniversaries.map((a) => (
+            <div key={a.label} className={box}>
+              <p className="text-sm text-mocha truncate">{a.label}</p>
+              <p className="font-title text-[22px] leading-7">{ddayLabel(a.daysLeft)}</p>
+            </div>
+          ))}
+          {firstMetDate ? (
+            <button type="button" onClick={() => setEditingMet(true)} className={box}>
+              <span className="text-sm text-mocha">우리 만난 지</span>
+              <span className="font-title text-[22px] leading-7">{daysTogether(firstMetDate, today)}일</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setEditingMet(true)}
+              className="px-2 py-3 rounded-[18px] border-[1.5px] border-dashed border-mocha text-[15px] leading-[21px] font-medium"
+            >
+              처음 만난 날
+              <br />
+              적기
+            </button>
+          )}
+        </section>
+      </div>
+
+      <section aria-label="다녀온 데이트" className="flex flex-col gap-3.5">
+        <div className="flex items-center justify-between">
+          <h2 className="font-title text-[23px] leading-[30px]">다녀온 데이트</h2>
+          <button
+            type="button"
+            onClick={() => go({ view: 'record', id: 'new' })}
+            className="inline-flex items-center gap-1 min-h-11 text-base font-semibold text-rose"
+          >
+            <Plus aria-hidden="true" className="size-[18px]" strokeWidth={2.6} />
+            기록
+          </button>
+        </div>
+        {loading ? (
+          <p role="status" className="py-10 text-center text-base text-mocha">
+            기록을 불러오고 있어요
+          </p>
+        ) : entries.length > 0 ? (
+          <ul className="grid grid-cols-2 md:grid-cols-4 gap-x-3.5 gap-y-[18px]">
+            {entries.map((entry) => (
+              <li key={entry.id}>
+                <button
+                  type="button"
+                  onClick={() => go({ view: 'entry', id: entry.id })}
+                  className="flex flex-col gap-2.5 w-full text-left group"
+                >
+                  <EntryPhoto
+                    entry={entry}
+                    version={photoVersion}
+                    loadPhoto={loadPhoto}
+                    className="w-full h-52 rounded-[20px]"
+                  />
+                  <span className="flex flex-col gap-0.5">
+                    <span className="text-base leading-[23px] font-semibold line-clamp-2 group-hover:text-rose">{entry.title}</span>
+                    <span className="text-sm text-mocha">{shortDate(entry.visitedDate, today)}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="flex flex-col items-center gap-4 py-8 text-center">
+            <Mascot variant="diary" className="size-32" />
+            <p className="text-base leading-6">첫 데이트를 남겨볼까요?</p>
+          </div>
+        )}
+        {!signedIn && entries.length > 0 && (
+          <p className="text-[15px] leading-6 text-mocha">
+            지금은 이 기기에만 저장돼요. Google로 로그인하면 여기 있는 기록도 함께 계정으로 옮겨져요.
+          </p>
+        )}
+      </section>
+
+      <Sheet open={editingMet} title="처음 만난 날" onClose={() => setEditingMet(false)}>
+        <label className="flex flex-col gap-2 text-base">
+          <span className="sr-only">처음 만난 날</span>
+          <input
+            type="date"
+            max={today}
+            value={met}
+            onChange={(e) => setMet(e.target.value)}
+            className="w-full h-13 px-4 rounded-2xl border border-line bg-white text-base"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={!isIsoDate(met) || met > today}
+          onClick={() => {
+            onFirstMetDate(met);
+            setEditingMet(false);
+          }}
+          className={button.primary}
+        >
+          저장하기
+        </button>
+        {firstMetDate && (
+          <button
+            type="button"
+            onClick={() => {
+              onFirstMetDate('');
+              setMet('');
+              setEditingMet(false);
+            }}
+            className={`${button.text} self-center`}
+          >
+            지우기
+          </button>
+        )}
+      </Sheet>
+    </div>
+  );
+}

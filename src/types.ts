@@ -4,39 +4,27 @@ export type SettingType = 'indoor' | 'outdoor' | 'hybrid';
 export type WeatherCondition = 'sunny' | 'rainy' | 'cloudy' | 'cold' | 'hot';
 export type PhotoKey = 'seongsu' | 'seochon' | 'hangang' | 'paju' | 'suwon';
 
-export interface CuratedSpot {
+export interface CourseStop {
+  place: string;
+  note: string;
+  /** 카카오맵에 넘길 검색어 */
+  query: string;
+  /** place: 정해진 장소 한 곳, pick: 지도에서 직접 고르는 맛집·카페 */
+  kind: 'place' | 'pick';
+}
+
+export interface Course {
   id: string;
   name: string;
-  shortTitle: string;
   regionGroup: RegionGroup;
-  district: string; // 서울 구 (예: 성동구) 또는 경기 시 (예: 수원시)
+  district: string; // 서울 ~구 또는 경기 ~시
   areaName: string;
-  category: SpotCategory;
   setting: SettingType;
   bestWeather: WeatherCondition[];
   photoKey: PhotoKey;
-  summary: string;
-  signatureMenu: string;
-  estimatedBudget: string;
   duration: string;
-  transitTip: string;
-  courseStops: {
-    step: string;
-    place: string;
-    detail: string;
-  }[];
-}
-
-export interface RouletteItem {
-  id: string;
-  label: string;
-  regionGroup: RegionGroup;
-  district?: string;
-  areaName: string;
-  setting: SettingType;
-  category: SpotCategory;
-  sourceSpotId?: string;
-  isCustom?: boolean;
+  tip: string;
+  stops: CourseStop[];
 }
 
 export interface AiCourseStop {
@@ -79,17 +67,35 @@ export interface DiaryEntry {
   updatedAtMs: number;
 }
 
-export interface DiaryFormDraft {
+export type DiaryDraft = Omit<DiaryEntry, 'id' | 'ownerId' | 'createdAtMs' | 'updatedAtMs'>;
+
+/** 가기로 정한 데이트 */
+export interface DatePlan {
+  id: string;
+  courseId: string;
+  date: string; // YYYY-MM-DD
   title: string;
-  visitedDate: string;
   regionGroup: RegionGroup;
   areaName: string;
-  weather: WeatherCondition;
   setting: SettingType;
-  placesText: string;
-  rating: number;
-  memo: string;
   photoKey: PhotoKey;
+  duration: string;
+  tip: string;
+  stops: CourseStop[];
 }
 
-export type ActiveTab = 'explore' | 'ai' | 'roulette' | 'diary';
+/** 찜, 일정, 기념일, 취향, 룰렛 후보를 한곳에 모은 상태 */
+export interface PlannerState {
+  savedCourseIds: string[];
+  plans: DatePlan[];
+  firstMetDate: string; // 비어 있으면 아직 안 적은 상태
+  taste: string;
+  roulette: Record<RegionGroup, string[]>;
+}
+
+export interface WeatherReport {
+  region: string;
+  temperatureC: number;
+  humidity: number;
+  condition: WeatherCondition;
+}

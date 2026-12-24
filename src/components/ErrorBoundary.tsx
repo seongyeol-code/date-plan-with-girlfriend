@@ -1,39 +1,12 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { button } from './ui';
 
-interface Props {
-  children: ReactNode;
-}
+/** 화면이 멈췄을 때 보여준다. 원인은 콘솔에만 남기고 사용자에게는 쉬운 말로 알린다. */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
 
-interface State {
-  hasError: boolean;
-  message: string;
-}
-
-export class ErrorBoundary extends Component<Props, State> {
-  state: State = {
-    hasError: false,
-    message: '',
-  };
-
-  static getDerivedStateFromError(error: Error): State {
-    let readable = '화면을 표시하는 중 일시적인 문제가 발생했습니다.';
-    try {
-      const parsed = JSON.parse(error.message);
-      if (parsed?.error) {
-        if (String(parsed.error).includes('Quota exceeded')) {
-          readable = '일일 데이터베이스 무료 사용량에 도달했습니다. 내일 다시 이용하거나 업그레이드 후 이용해주세요.';
-        } else if (String(parsed.error).includes('Missing or insufficient permissions')) {
-          readable = '데이터 접근 권한을 확인하는 중 문제가 발생했습니다. 다시 로그인 후 시도해주세요.';
-        } else {
-          readable = String(parsed.error);
-        }
-      }
-    } catch {
-      if (error.message) {
-        readable = error.message;
-      }
-    }
-    return { hasError: true, message: readable };
+  static getDerivedStateFromError() {
+    return { failed: true };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -41,26 +14,17 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <div className="min-h-screen bg-[#FFFBF6] flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-[#FFFDF9] border border-[#EFE1D4] rounded-3xl p-8 text-center">
-            <h2 className="text-xl text-[#3A2823] mb-2">잠시 문제가 생겼어요</h2>
-            <p className="text-sm text-[#755E57] leading-relaxed mb-6">{this.state.message}</p>
-            <button
-              type="button"
-              onClick={() => {
-                this.setState({ hasError: false, message: '' });
-                window.location.reload();
-              }}
-              className="px-5 py-2.5 text-sm font-semibold text-white bg-[#E55B73] rounded-2xl hover:bg-[#D14760] transition-colors"
-            >
-              새로고침하기
-            </button>
-          </div>
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="min-h-dvh grid place-items-center p-6">
+        <div className="flex flex-col gap-4 max-w-sm w-full text-center">
+          <h1 className="text-2xl">잠시 문제가 생겼어요</h1>
+          <p className="text-base leading-6 text-mocha">저장한 기록은 그대로 있어요. 새로고침하면 다시 열려요.</p>
+          <button type="button" onClick={() => window.location.reload()} className={button.primary}>
+            새로고침
+          </button>
         </div>
-      );
-    }
-    return this.props.children;
+      </div>
+    );
   }
 }

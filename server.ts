@@ -149,10 +149,16 @@ const WEATHER_LABELS: Record<string, { label: string; policy: string }> = {
   },
 };
 
+// 날씨를 불러오지 못했을 때 맑다고 단정하지 않는다.
+const UNKNOWN_WEATHER = {
+  label: '확인하지 못함',
+  policy: '날씨가 나빠도 바꾸기 쉽게 실내와 야외를 균형 있게 섞고, 이동이 짧은 코스를 제안하세요.',
+};
+
 app.post('/api/ai/recommend', async (req, res) => {
   const body = (req.body || {}) as RecommendBody;
   const region = typeof body.region === 'string' && body.region.trim() ? body.region.trim().slice(0, 60) : '서울 성수';
-  const weatherKey = typeof body.weather === 'string' && WEATHER_LABELS[body.weather] ? body.weather : 'sunny';
+  const weatherMeta = (typeof body.weather === 'string' && WEATHER_LABELS[body.weather]) || UNKNOWN_WEATHER;
   const vibe = typeof body.vibe === 'string' && body.vibe.trim() ? body.vibe.trim().slice(0, 60) : '감성 브런치 & 산책';
   const budget = typeof body.budget === 'string' && body.budget.trim() ? body.budget.trim().slice(0, 40) : '1인 3~5만원';
   const preference = typeof body.preference === 'string' ? body.preference.trim().slice(0, 200) : '';
@@ -165,7 +171,6 @@ app.post('/api/ai/recommend', async (req, res) => {
     });
   }
 
-  const weatherMeta = WEATHER_LABELS[weatherKey];
   const prompt = [
     `당신은 서울과 경기도의 실제 핫플레이스, 맛집, 스페셜티 카페, 산책로와 실내 복합문화공간을 잘 아는 커플 데이트 코스 큐레이터입니다.`,
     `다음 조건에 딱 맞는 커플 데이트 코스 1개를 한국어로 제안해주세요.`,
@@ -176,6 +181,7 @@ app.post('/api/ai/recommend', async (req, res) => {
     `- 예산대: ${budget}`,
     preference ? `- 커플 추가 요청: ${preference}` : '',
     `반드시 실제 서울/경기 해당 지역 분위기에 어울리는 구체적인 맛집 1곳, 카페 1곳, 데이트 스팟(산책/전시/체험 등) 1곳 총 3개 스톱으로 동선이 자연스럽게 이어지게 구성하세요.`,
+    `장소 이름은 사용자가 카카오맵에서 그대로 검색합니다. 실제로 있다고 확신하는 이름만 쓰고, 확신이 없으면 가게 이름을 지어내지 말고 "성수동 파스타", "연남동 디저트 카페"처럼 동네와 메뉴로 적으세요.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -203,7 +209,7 @@ app.post('/api/ai/recommend', async (req, res) => {
             order: { type: 'integer', description: '1, 2, 3 순서' },
             timeSlot: { type: 'string', description: '추천 시간대 (예: 12:30 점심, 14:30 카페, 16:30 산책)' },
             category: { type: 'string', enum: ['맛집', '카페', '즐길거리'] },
-            name: { type: 'string', description: '장소 이름' },
+            name: { type: 'string', description: '카카오맵에서 검색할 장소 이름. 확신이 없으면 동네와 메뉴 (예: 성수동 파스타)' },
             neighborhood: { type: 'string', description: '세부 동네/위치 (예: 성수역 3번 출구 도보 6분)' },
             indoorOutdoor: { type: 'string', enum: ['실내', '야외', '실내·테라스'] },
             signaturePick: { type: 'string', description: '추천 메뉴 또는 핵심 포인트' },
@@ -274,7 +280,7 @@ async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {

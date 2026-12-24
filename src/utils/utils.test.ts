@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ALL_COURSES, CURATED_COURSES, WEATHER_REGIONS, defaultDistricts } from '../data/courses';
+import { courseForDistrict, courseFromAi, filterCourses, pickTodayCourse, planFromCourse } from './courses';
+import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
+import { splitPlaces, validateDiary } from './diary';
+import { kakaoMapSearchUrl } from './kakaoMap';
+import { emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
+import { spinTo, winningIndex } from './wheel';
+import type { DiaryDraft, WeatherCondition } from '../types';
+
+test('코스 데이터: 서울 10구와 경기 10시가 겹치지 않고, 모든 장소에 검색어가 있다', () => {
+  for (const [region, unit] of [['서울', '구'], ['경기', '시']] as const) {
+    const districts = defaultDistricts(region);
+    assert.equal(districts.length, 10);
+    assert.equal(new Set(districts).size, 10);
+    assert.ok(districts.every((d) => d.endsWith(unit)));
+    assert.deepEqual(new Set(WEATHER_REGIONS.filter((r) => r.group === region).map((r) => r.district)), new Set(districts));
+  }
+  assert.equal(new Set(ALL_COURSES.map((c) => c.id)).size, ALL_COURSES.length);
+  for (const c of ALL_COURSES) {
+    assert.equal(c.stops.length, 3, c.name);
+    assert.ok(c.stops.every((s) => s.place && s.note && s.query), c.name);
+    assert.ok(c.stops.some((s) => s.kind === 'place'), c.name);
+  }
+});
+
+test('오늘의 코스: 어떤 날씨여도 고른 지역에서 날씨에 맞는 코스가 나온다', () => {
+  const weathers: WeatherCondition[] = ['sunny', 'rainy', 'cloudy', 'cold', 'hot'];
+  for (const region of ['서울', '경기'] as const) {
+    for (const w of weathers) {
+      for (let i = 0; i < 40; i += 1) {
+        const c = pickTodayCourse(ALL_COURSES, region, w, addDays('2026-12-24', i));
+        assert.equal(c.regionGroup, region);
+        assert.ok(c.bestWeather.includes(w), `${region} ${w} ${c.name}`);
+        if (w === 'rainy' || w === 'cold') assert.notEqual(c.setting, 'outdoor');
+      }
+    }
+    assert.ok(pickTodayCourse(ALL_COURSES, region, null, '2026-12-24'));
+  }
+});
+
+test('코스 필터: 지역, 실내외, 검색, 찜', () => {
+  const base = { region: '' as const, setting: '' as const, query: '', savedOnly: false };
+  assert.equal(filterCourses(CURATED_COURSES, base, []).length, 20);
+  assert.ok(filterCourses(ALL_COURSES, { ...base, region: '경기', setting: 'indoor' }, []).every((c) => c.regionGroup === '경기' && c.setting !== 'outdoor'));
+  assert.deepEqual(filterCourses(ALL_COURSES, { ...base, query: '방화수류정' }, []).map((c) => c.district), ['수원시']);
+  assert.deepEqual(filterCourses(ALL_COURSES, { ...base, savedOnly: true }, ['paju-forest-bookcafe']).map((c) => c.id), ['paju-forest-bookcafe']);
+});
+
+test('룰렛에 직접 넣은 동네는 가게 이름을 지어내지 않고 검색으로 이어진다', () => {
+  assert.equal(courseForDistrict(ALL_COURSES, '서울', '관악구').district, '관악구');
+  const custom = courseForDistrict(ALL_COURSES, '경기', '의정부시');
+  assert.ok(custom.stops.every((s) => s.kind === 'pick' && s.query.startsWith('경기 의정부시')));
+});
+
+test('카카오맵 주소는 한글과 특수문자를 안전하게 바꾼다', () => {
+  assert.equal(kakaoMapSearchUrl('대림미술관'), 'https://map.kakao.com/link/search/%EB%8C%80%EB%A6%BC%EB%AF%B8%EC%88%A0%EA%B4%80');
+  assert.equal(kakaoMapSearchUrl(' A/B?c#d '), 'https://map.kakao.com/link/search/A%2FB%3Fc%23d');
+});
+
+test('룰렛은 목표 조각에서 멈추고 항상 앞으로 돈다', () => {
+  assert.equal(winningIndex(0, 4), 0);
+  assert.equal(winningIndex(45, 4), 3);
+  assert.equal(winningIndex(100, 4), 2);
+  assert.equal(winningIndex(10, 0), -1);
+  for (const count of [2, 7, 10, 14]) {
+    let rotation = 0;
+    for (let round = 0; round < 3; round += 1) {
+      for (let target = 0; target < count; target += 1) {
+        const next = spinTo(rotation, count, target, 6, Math.random());
+        assert.equal(winningIndex(next, count), target);
+        assert.ok(next >= rotation + 6 * 360);
+        rotation = next;
+      }
+    }
+  }
+});
+
+test('날짜: 요일, D-day, 빠른 선택', () => {
+  assert.equal(planDateLabel('2026-12-25', '2026-12-24'), '내일, 12월 25일 금요일');
+  assert.equal(planDateLabel('2026-12-30', '2026-12-24'), '12월 30일 수요일');
+  assert.equal(shortDate('2025-12-06', '2026-12-24'), '2025년 12월 6일');
+  assert.equal(daysBetween('2026-12-24', '2027-01-01'), 8);
+  assert.equal(isIsoDate('2026-02-30'), false);
+  assert.equal(ddayLabel(0), 'D-DAY');
+  assert.deepEqual(quickDays('2026-12-24').map((d) => d.label), ['오늘', '내일', '토요일', '일요일']);
+  for (let i = 0; i < 7; i += 1) {
+    const days = quickDays(addDays('2026-12-21', i));
+    assert.equal(new Set(days.map((d) => d.iso)).size, 4);
+    assert.deepEqual([...days].sort((a, b) => a.iso.localeCompare(b.iso)), days);
+  }
+});
+
+test('기념일: 만난 첫날이 1일이고, 100일과 주년이 맞다', () => {
+  assert.equal(daysTogether('2026-12-24', '2026-12-24'), 1);
+  assert.deepEqual(upcomingAnniversaries('2026-12-24', '', 2).map((a) => [a.label, a.daysLeft]), [['크리스마스', 1], ['새해 첫날', 8]]);
+  const list = upcomingAnniversaries('2026-12-24', '2026-09-17', 10);
+  assert.equal(list.find((a) => a.label === '100일')?.iso, '2026-12-25');
+  assert.equal(list.find((a) => a.label === '1주년')?.iso, '2027-09-17');
+  assert.equal(upcomingAnniversaries('2026-12-25', '2026-09-17', 10).find((a) => a.label === '100일')?.daysLeft, 0);
+  assert.equal(upcomingAnniversaries('2027-01-10', '2024-02-29', 20).find((a) => a.label === '3주년')?.iso, '2027-03-01');
+});
+
+const draft: DiaryDraft = {
+  title: '행궁동 한옥 산책', visitedDate: '2026-12-24', regionGroup: '경기', areaName: '행궁동', weather: 'sunny',
+  setting: 'outdoor', places: ['화성행궁'], rating: 4, memo: '', photoKey: 'suwon',
+};
+
+test('다이어리: 가운뎃점이 든 이름을 쪼개지 않고, 빠진 값은 규칙에 맞게 채운다', () => {
+  assert.deepEqual(splitPlaces('솥밥·가정식, 카페 A/B\n방화수류정, '), ['솥밥·가정식', '카페 A/B', '방화수류정']);
+  assert.deepEqual(validateDiary({ ...draft, places: ['솥밥·가정식'] }).clean?.places, ['솥밥·가정식']);
+  const bare = validateDiary({ ...draft, title: ' 동네 산책 ', areaName: '', places: [] }).clean;
+  assert.equal(bare?.title, '동네 산책');
+  assert.equal(bare?.areaName, '동네 산책');
+  assert.deepEqual(bare?.places, ['동네 산책']);
+  const bad = validateDiary({ ...draft, title: '  ', visitedDate: '2026/12/24' });
+  assert.equal(bad.clean, null);
+  assert.ok(bad.errors.title && bad.errors.visitedDate);
+  assert.equal(validateDiary({ ...draft, places: Array.from({ length: 12 }, (_, i) => `곳 ${i}`) }).clean?.places.length, 8);
+});
+
+test('찜과 일정: 망가진 값은 버리고, 로그인하면 이 기기 것과 합친다', () => {
+  assert.deepEqual(sanitizePlanner('x'), emptyPlanner());
+  const plan = planFromCourse(CURATED_COURSES[0], '2026-12-25', 'plan_1');
+  const dirty = sanitizePlanner({ savedCourseIds: ['a', 'a', 3], plans: [plan, { id: 'x' }, { ...plan, id: 'y', date: '2026-13-01' }], firstMetDate: 'abc', roulette: { 서울: ['중구'] } });
+  assert.deepEqual(dirty.savedCourseIds, ['a']);
+  assert.deepEqual(dirty.plans, [plan]);
+  assert.equal(dirty.firstMetDate, '');
+  assert.equal(dirty.roulette.서울.length, 10);
+
+  const account = { ...emptyPlanner(), savedCourseIds: ['a'], taste: '파스타' };
+  const guest = { ...emptyPlanner(), savedCourseIds: ['a', 'b'], plans: [plan], taste: '초밥', firstMetDate: '2026-01-01' };
+  const merged = mergePlanner(account, guest);
+  assert.deepEqual(merged.savedCourseIds, ['a', 'b']);
+  assert.equal(merged.plans.length, 1);
+  assert.equal(merged.taste, '파스타');
+  assert.equal(merged.firstMetDate, '2026-01-01');
+  assert.deepEqual(toggleSaved(toggleSaved(account, 'b'), 'b').savedCourseIds, ['a']);
+});
+
+test('AI 코스는 장소 검색어에 동네를 붙인다', () => {
+  const course = courseFromAi(
+    {
+      courseTitle: '성수 데이트', regionLabel: '서울 성동구', settingType: 'indoor', settingLabel: '', weatherReason: '추워요.', estimatedBudget: '', totalDuration: '약 4시간', coupleTip: '',
+      stops: [{ order: 1, timeSlot: '', category: '카페', name: '성수연방', neighborhood: '', indoorOutdoor: '실내', signaturePick: '', description: '구경' }],
+    },
+    '서울',
+    '성동구',
+  );
+  assert.equal(course.stops[0].query, '성동구 성수연방');
+});

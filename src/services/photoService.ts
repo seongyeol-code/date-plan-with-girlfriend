@@ -1,0 +1,123 @@
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db, logFirestoreError } from '../firebase';
+
+/** Firestore 문서 하나는 1MiB까지라서 그보다 작게 줄인다. firestore.rules의 제한과 맞춘 값이다. */
+export const MAX_PHOTO_CHARS = 900_000;
+const DB_NAME = 'duvin-photos';
+const STORE = 'photos';
+
+function isPhoto(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('data:image/');
+}
+
+function loadImage(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('이 사진은 열 수 없어요. JPG나 PNG 사진으로 다시 골라주세요.'));
+    };
+    img.src = url;
+  });
+}
+
+/** 사진을 화면에 충분한 크기로 줄여 JPEG 문자열로 만든다. 위치 정보 같은 원본 메타데이터는 남지 않는다. */
+export async function shrinkPhoto(file: File): Promise<string> {
+  const img = await loadImage(file);
+  for (const [maxSide, quality] of [[1280, 0.82], [1280, 0.65], [960, 0.65], [720, 0.6]] as const) {
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) break;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const data = canvas.toDataURL('image/jpeg', quality);
+    if (data.length <= MAX_PHOTO_CHARS) return data;
+  }
+  throw new Error('사진이 너무 커서 줄이지 못했어요. 다른 사진으로 골라주세요.');
+}
+
+function openStore(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = window.indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function withStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const database = await openStore();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = database.transaction(STORE, mode);
+      const req = run(tx.objectStore(STORE));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    database.close();
+  }
+}
+
+export async function loadLocalPhoto(entryId: string): Promise<string | null> {
+  try {
+    const value = await withStore<unknown>('readonly', (s) => s.get(entryId));
+    return isPhoto(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLocalPhoto(entryId: string, data: string): Promise<void> {
+  await withStore('readwrite', (s) => s.put(data, entryId));
+}
+
+export async function deleteLocalPhoto(entryId: string): Promise<void> {
+  try {
+    await withStore('readwrite', (s) => s.delete(entryId));
+  } catch {
+    // 남은 사진은 화면에 나오지 않으므로 무시한다.
+  }
+}
+
+function photoRef(uid: string, entryId: string) {
+  return doc(db, 'users', uid, 'diaryPhotos', entryId);
+}
+
+export async function loadCloudPhoto(uid: string, entryId: string): Promise<string | null> {
+  try {
+    const snap = await getDoc(photoRef(uid, entryId));
+    const image: unknown = snap.data()?.image;
+    return isPhoto(image) ? image : null;
+  } catch (error) {
+    logFirestoreError(error, 'get', `users/${uid}/diaryPhotos/${entryId}`);
+    return null;
+  }
+}
+
+export async function saveCloudPhoto(uid: string, entryId: string, data: string): Promise<void> {
+  try {
+    await setDoc(photoRef(uid, entryId), { ownerId: uid, image: data, updatedAt: serverTimestamp() });
+  } catch (error) {
+    logFirestoreError(error, 'write', `users/${uid}/diaryPhotos/${entryId}`);
+    throw error;
+  }
+}
+
+export async function deleteCloudPhoto(uid: string, entryId: string): Promise<void> {
+  try {
+    await deleteDoc(photoRef(uid, entryId));
+  } catch (error) {
+    logFirestoreError(error, 'delete', `users/${uid}/diaryPhotos/${entryId}`);
+  }
+}

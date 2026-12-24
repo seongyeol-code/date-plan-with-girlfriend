@@ -1,573 +1,334 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { Heart, MapPin, Sun, X } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
-import { ALL_DISTRICT_COURSES, CURATED_SPOTS } from './data/seoulGyeonggiSpots';
-import type {
-  ActiveTab,
-  AiRecommendation,
-  CuratedSpot,
-  DiaryEntry,
-  DiaryFormDraft,
-  RegionGroup,
-  RouletteItem,
-  SettingType,
-  WeatherCondition,
-} from './types';
-import { buildDistrictRoulettePool } from './utils/roulette';
-import {
-  addCloudRouletteItem,
-  createCloudDiaryEntry,
-  deleteCloudDiaryEntry,
-  ensureUserProfile,
-  fetchCloudDiaryEntries,
-  fetchCloudRouletteItems,
-  loadLocalCustomRoulette,
-  loadLocalDiaryEntries,
-  removeCloudRouletteItem,
-  saveLocalCustomRoulette,
-  saveLocalDiaryEntries,
-  updateCloudDiaryEntry,
-} from './services/diaryService';
-import { SpotExplorer } from './components/SpotExplorer';
-import { AiWeatherPlanner } from './components/AiWeatherPlanner';
-import { DateRoulette } from './components/DateRoulette';
-import { CoupleDiary } from './components/CoupleDiary';
+import { AiView } from './components/AiView';
+import { CourseDetail } from './components/CourseDetail';
+import { CoursesView, NO_FILTER } from './components/CoursesView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { RecordView } from './components/RecordView';
+import { RouletteView } from './components/RouletteView';
+import { TodayView } from './components/TodayView';
+import { UsView } from './components/UsView';
+import { button } from './components/ui';
+import { ALL_COURSES, WEATHER_REGIONS } from './data/courses';
+import { useCoupleData } from './hooks/useCoupleData';
+import { useRoute, type Tab } from './hooks/useRoute';
+import { useWeather } from './hooks/useWeather';
+import { makeId } from './services/diaryService';
+import type { Course } from './types';
+import { AI_COURSE_ID, courseForDistrict, courseFromPlan, planFromCourse } from './utils/courses';
+import { todayIso } from './utils/dates';
+import { addPlan, toggleSaved } from './utils/planner';
 
-const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
-  { id: 'explore', label: '코스 탐색' },
-  { id: 'ai', label: 'AI 날씨 추천' },
-  { id: 'roulette', label: '데이트 룰렛' },
-  { id: 'diary', label: '커플 다이어리' },
+const TABS: { view: Tab; label: string; icon: typeof Sun }[] = [
+  { view: 'today', label: '오늘', icon: Sun },
+  { view: 'courses', label: '코스', icon: MapPin },
+  { view: 'us', label: '우리', icon: Heart },
 ];
 
-function getTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+const REGION_KEY = 'duvin_weather_region';
+const AI_COURSE_KEY = 'duvin_ai_course';
+
+function read(storage: () => Storage, key: string): string | null {
+  try {
+    return storage().getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function write(storage: () => Storage, key: string, value: string): void {
+  try {
+    storage().setItem(key, value);
+  } catch {
+    // 저장이 막힌 브라우저에서는 다음에 열 때 기본값으로 시작한다.
+  }
+}
+
+function loadAiCourse(): Course | null {
+  try {
+    return JSON.parse(read(() => window.sessionStorage, AI_COURSE_KEY) ?? 'null') as Course | null;
+  } catch {
+    return null;
+  }
+}
+
+/** 자정이 지나거나 다시 열었을 때 날짜가 어제로 남지 않게 한다. */
+function useToday(): string {
+  const [today, setToday] = useState(todayIso);
+  useEffect(() => {
+    const refresh = () => setToday(todayIso());
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+  return today;
 }
 
 function AppShell() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('explore');
+  const { route, go, back } = useRoute();
+  const today = useToday();
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-
-  const [diaryEntries, setDiaryEntries] = useState<DiaryEntry[]>([]);
-  const [diaryLoading, setDiaryLoading] = useState(true);
-  const [diaryPrefill, setDiaryPrefill] = useState<DiaryFormDraft | null>(null);
-  const [aiRegionTarget, setAiRegionTarget] = useState<{
-    regionGroup: RegionGroup;
-    district: string;
-  } | null>(null);
-
-  const [seoulRouletteItems, setSeoulRouletteItems] = useState<RouletteItem[]>(() => {
-    const base = buildDistrictRoulettePool(CURATED_SPOTS, '서울', 'all');
-    const localCustoms = loadLocalCustomRoulette().filter(
-      (i) => i.regionGroup === '서울' && !base.some((b) => b.label === i.label),
-    );
-    return [...base, ...localCustoms].slice(0, 14);
+  const [regionKey, setRegionKey] = useState(() => {
+    const saved = read(() => window.localStorage, REGION_KEY);
+    return WEATHER_REGIONS.some((r) => r.key === saved) ? (saved as string) : WEATHER_REGIONS[0].key;
   });
+  const [filter, setFilter] = useState(NO_FILTER);
+  const [aiCourse, setAiCourse] = useState<Course | null>(loadAiCourse);
 
-  const [gyeonggiRouletteItems, setGyeonggiRouletteItems] = useState<RouletteItem[]>(() => {
-    const base = buildDistrictRoulettePool(CURATED_SPOTS, '경기', 'all');
-    const localCustoms = loadLocalCustomRoulette().filter(
-      (i) => i.regionGroup === '경기' && !base.some((b) => b.label === i.label),
-    );
-    return [...base, ...localCustoms].slice(0, 14);
-  });
+  const weather = useWeather(regionKey);
+  const data = useCoupleData(user, authReady);
+  const { planner, updatePlanner } = data;
 
-  // Subscribe to Firebase Auth state
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
-    });
-    return unsubscribe;
-  }, []);
-
-  // Reset viewport scroll to top whenever switching primary views
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [activeTab]);
-
-  // Load couple diary and custom roulette items (Firestore when signed in, localStorage when guest)
-  useEffect(() => {
-    if (!authReady) return;
-    let cancelled = false;
-
-    async function loadUserData() {
-      setDiaryLoading(true);
-      if (user) {
-        await ensureUserProfile(user);
-        const [cloudDiary, cloudRoulette] = await Promise.all([
-          fetchCloudDiaryEntries(user.uid),
-          fetchCloudRouletteItems(user.uid),
-        ]);
-        if (!cancelled) {
-          setDiaryEntries(cloudDiary);
-          if (cloudRoulette.length > 0) {
-            const cloudSeoul = cloudRoulette.filter((item) => item.regionGroup === '서울');
-            const cloudGyeonggi = cloudRoulette.filter((item) => item.regionGroup === '경기');
-            if (cloudSeoul.length > 0) {
-              setSeoulRouletteItems((prev) => {
-                const base = prev.filter((item) => !item.isCustom);
-                const extras = cloudSeoul.filter((c) => !base.some((b) => b.label === c.label));
-                return [...base, ...extras].slice(0, 14);
-              });
-            }
-            if (cloudGyeonggi.length > 0) {
-              setGyeonggiRouletteItems((prev) => {
-                const base = prev.filter((item) => !item.isCustom);
-                const extras = cloudGyeonggi.filter((c) => !base.some((b) => b.label === c.label));
-                return [...base, ...extras].slice(0, 14);
-              });
-            }
-          }
-          setDiaryLoading(false);
-        }
-      } else {
-        if (!cancelled) {
-          setDiaryEntries(loadLocalDiaryEntries());
-          setDiaryLoading(false);
-        }
-      }
-    }
-
-    loadUserData().catch((err) => {
-      console.error(err);
-      if (!cancelled) {
-        setDiaryEntries(loadLocalDiaryEntries());
-        setDiaryLoading(false);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, user?.uid]);
-
-  const activeRouletteDistricts = useMemo(
+  useEffect(
     () =>
-      new Set([
-        ...seoulRouletteItems.map((item) => `서울:${item.district || item.label}`),
-        ...gyeonggiRouletteItems.map((item) => `경기:${item.district || item.label}`),
-      ]),
-    [seoulRouletteItems, gyeonggiRouletteItems],
+      onAuthStateChanged(auth, (next) => {
+        setUser(next);
+        setAuthReady(true);
+      }),
+    [],
   );
 
-  async function handleAuthClick() {
+  const onToggleSaved = useCallback((id: string) => updatePlanner((s) => toggleSaved(s, id)), [updatePlanner]);
+
+  async function handleAuth() {
     setAuthNotice(null);
-    if (user) {
-      await signOut(auth);
-      return;
-    }
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthNotice('로그인 창을 열지 못했습니다. 브라우저 팝업 차단을 확인해주세요.');
+      if (user) await signOut(auth);
+      else await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? '';
+      if (!code.includes('popup-closed-by-user') && !code.includes('cancelled-popup-request')) {
+        setAuthNotice('로그인 창을 열지 못했어요. 브라우저의 팝업 차단을 풀고 다시 눌러주세요.');
       }
     }
   }
 
-  function handleToggleRouletteSpot(spot: CuratedSpot) {
-    const setTargetList =
-      spot.regionGroup === '서울' ? setSeoulRouletteItems : setGyeonggiRouletteItems;
-    setTargetList((prev) => {
-      const exists = prev.some(
-        (item) => item.district === spot.district || item.label === spot.district,
-      );
-      if (exists) {
-        return prev.filter(
-          (item) => item.district !== spot.district && item.label !== spot.district,
+  function findCourse(id: string): Course | null {
+    if (id === AI_COURSE_ID) return aiCourse;
+    const known = ALL_COURSES.find((c) => c.id === id);
+    if (known) return known;
+    const custom = /^custom-(서울|경기)-(.+)$/.exec(id);
+    return custom ? courseForDistrict(ALL_COURSES, custom[1] as '서울' | '경기', custom[2]) : null;
+  }
+
+  function renderView() {
+    switch (route.view) {
+      case 'today':
+        return (
+          <TodayView
+            today={today}
+            regionKey={regionKey}
+            onRegionChange={(key) => {
+              setRegionKey(key);
+              write(() => window.localStorage, REGION_KEY, key);
+            }}
+            weather={weather}
+            savedIds={planner.savedCourseIds}
+            onToggleSaved={onToggleSaved}
+            go={go}
+          />
+        );
+      case 'courses':
+        return (
+          <CoursesView filter={filter} onFilter={setFilter} savedIds={planner.savedCourseIds} onToggleSaved={onToggleSaved} go={go} />
+        );
+      case 'us':
+        return (
+          <UsView
+            key={user?.uid ?? 'guest'}
+            today={today}
+            signedIn={Boolean(user)}
+            loading={data.loading}
+            plans={planner.plans}
+            entries={data.entries}
+            firstMetDate={planner.firstMetDate}
+            onFirstMetDate={(date) => updatePlanner((s) => ({ ...s, firstMetDate: date }))}
+            onAuth={handleAuth}
+            loadPhoto={data.loadPhoto}
+            photoVersion={data.photoVersion}
+            go={go}
+          />
+        );
+      case 'roulette':
+        return (
+          <RouletteView
+            pools={planner.roulette}
+            onPoolChange={(region, labels) =>
+              updatePlanner((s) => ({ ...s, roulette: { ...s.roulette, [region]: labels } }))
+            }
+            onOpenCourse={(course) => go({ view: 'course', id: course.id })}
+            onBack={() => back({ view: 'today' })}
+          />
+        );
+      case 'ai':
+        return (
+          <AiView
+            key={data.loading ? 'loading' : 'ready'}
+            regionKey={regionKey}
+            taste={planner.taste}
+            onTaste={(taste) => {
+              if (taste !== planner.taste) updatePlanner((s) => ({ ...s, taste }));
+            }}
+            onCourse={(course) => {
+              setAiCourse(course);
+              write(() => window.sessionStorage, AI_COURSE_KEY, JSON.stringify(course));
+              go({ view: 'course', id: AI_COURSE_ID });
+            }}
+            onBack={() => back({ view: 'today' })}
+          />
+        );
+      case 'course':
+      case 'plan': {
+        const plan = route.view === 'plan' ? planner.plans.find((p) => p.id === route.id) : undefined;
+        const course = plan ? courseFromPlan(plan) : route.view === 'course' ? findCourse(route.id) : null;
+        if (!course) return <Missing loading={data.loading} onBack={() => go({ view: 'courses' }, { replace: true })} />;
+        const canSave = ALL_COURSES.some((c) => c.id === course.id);
+        return (
+          <CourseDetail
+            key={`${route.view}-${route.id}`}
+            course={course}
+            today={today}
+            plannedDate={plan?.date ?? null}
+            saved={planner.savedCourseIds.includes(course.id)}
+            onToggleSaved={canSave ? () => onToggleSaved(course.id) : null}
+            onPickDate={(date) => {
+              updatePlanner((s) =>
+                plan
+                  ? { ...s, plans: s.plans.map((p) => (p.id === plan.id ? { ...p, date } : p)).sort((a, b) => a.date.localeCompare(b.date)) }
+                  : addPlan(s, planFromCourse(course, date, makeId('plan'))),
+              );
+              go({ view: 'us' });
+            }}
+            onCancelPlan={() => {
+              if (plan) updatePlanner((s) => ({ ...s, plans: s.plans.filter((p) => p.id !== plan.id) }));
+              go({ view: 'us' }, { replace: true });
+            }}
+            onBack={() => back({ view: plan ? 'us' : 'courses' })}
+          />
         );
       }
-      if (prev.length >= 14) {
-        return prev;
-      }
-      return [
-        ...prev,
-        {
-          id: `district-${spot.regionGroup}-${spot.district}`,
-          label: spot.district,
-          regionGroup: spot.regionGroup,
-          district: spot.district,
-          areaName: spot.areaName,
-          setting: spot.setting,
-          category: spot.category,
-          sourceSpotId: spot.id,
-        },
-      ];
-    });
-  }
-
-  function handleApplyRoulettePreset(
-    regionGroup: RegionGroup,
-    preset: 'all' | 'indoor' | 'outdoor',
-  ) {
-    const nextPool = buildDistrictRoulettePool(CURATED_SPOTS, regionGroup, preset);
-    if (regionGroup === '서울') {
-      setSeoulRouletteItems(nextPool);
-    } else {
-      setGyeonggiRouletteItems(nextPool);
-    }
-  }
-
-  async function handleAddDistrictRouletteItem(
-    regionGroup: RegionGroup,
-    districtName: string,
-    setting?: SettingType,
-  ) {
-    const matchedCourse = ALL_DISTRICT_COURSES.find(
-      (c) => c.regionGroup === regionGroup && c.district === districtName,
-    );
-    const setTargetList =
-      regionGroup === '서울' ? setSeoulRouletteItems : setGyeonggiRouletteItems;
-
-    if (matchedCourse) {
-      setTargetList((prev) => {
-        if (prev.some((i) => i.label === matchedCourse.district || i.district === matchedCourse.district)) {
-          return prev;
+      case 'record':
+      case 'entry': {
+        const entry = route.view === 'entry' ? data.entries.find((e) => e.id === route.id) : undefined;
+        const plan = route.view === 'record' ? planner.plans.find((p) => p.id === route.id) : undefined;
+        if (route.view === 'entry' && !entry) {
+          return <Missing loading={data.loading} onBack={() => go({ view: 'us' }, { replace: true })} />;
         }
-        return [
-          ...prev,
-          {
-            id: `district-${regionGroup}-${matchedCourse.district}`,
-            label: matchedCourse.district,
-            regionGroup,
-            district: matchedCourse.district,
-            areaName: matchedCourse.areaName,
-            setting: matchedCourse.setting,
-            category: matchedCourse.category,
-            sourceSpotId: matchedCourse.id,
-          },
-        ].slice(0, 14);
-      });
-      return;
-    }
-
-    const effectiveSetting: SettingType = setting ?? 'hybrid';
-    if (user) {
-      const saved = await addCloudRouletteItem(user, {
-        label: districtName,
-        regionGroup,
-        areaName: districtName,
-        setting: effectiveSetting,
-        category: '복합코스',
-      });
-      setTargetList((prev) => [...prev, { ...saved, district: districtName }].slice(0, 14));
-      return;
-    }
-
-    const localItem: RouletteItem = {
-      id: `custom_${Date.now()}`,
-      label: districtName,
-      regionGroup,
-      district: districtName,
-      areaName: districtName,
-      setting: effectiveSetting,
-      category: '복합코스',
-      isCustom: true,
-    };
-    setTargetList((prev) => {
-      const next = [...prev, localItem].slice(0, 14);
-      const otherCustoms = (regionGroup === '서울' ? gyeonggiRouletteItems : seoulRouletteItems).filter(
-        (i) => i.isCustom,
-      );
-      saveLocalCustomRoulette([...next.filter((i) => i.isCustom), ...otherCustoms]);
-      return next;
-    });
-  }
-
-  async function handleRemoveRouletteItem(regionGroup: RegionGroup, id: string) {
-    const currentList = regionGroup === '서울' ? seoulRouletteItems : gyeonggiRouletteItems;
-    const otherList = regionGroup === '서울' ? gyeonggiRouletteItems : seoulRouletteItems;
-    const target = currentList.find((item) => item.id === id);
-    const setTargetList =
-      regionGroup === '서울' ? setSeoulRouletteItems : setGyeonggiRouletteItems;
-
-    setTargetList((prev) => {
-      const next = prev.filter((item) => item.id !== id);
-      if (!user) {
-        saveLocalCustomRoulette([
-          ...next.filter((i) => i.isCustom),
-          ...otherList.filter((i) => i.isCustom),
-        ]);
-      }
-      return next;
-    });
-    if (user && target?.isCustom) {
-      await removeCloudRouletteItem(user.uid, id);
-    }
-  }
-
-  function handleAddAiCourseToRoulette(rec: AiRecommendation) {
-    const regionGroup: RegionGroup = rec.regionLabel.includes('경기') ? '경기' : '서울';
-    const districtMatch = rec.regionLabel.match(/[가-힣]+(?:구|시)/);
-    const districtLabel = districtMatch ? districtMatch[0] : rec.regionLabel.slice(0, 12);
-    handleAddDistrictRouletteItem(regionGroup, districtLabel, rec.settingType);
-  }
-
-  function handleOpenAiForDistrict(regionGroup: RegionGroup, district: string) {
-    setAiRegionTarget({ regionGroup, district });
-    setActiveTab('ai');
-  }
-
-  function handleRecordSpotInDiary(spot: CuratedSpot) {
-    setDiaryPrefill({
-      title: spot.name,
-      visitedDate: getTodayIso(),
-      regionGroup: spot.regionGroup,
-      areaName: `${spot.district} ${spot.areaName}`.slice(0, 40),
-      weather: spot.bestWeather[0] ?? 'sunny',
-      setting: spot.setting,
-      placesText: spot.courseStops.map((s) => s.place).join(', '),
-      rating: 5,
-      memo: '',
-      photoKey: spot.photoKey,
-    });
-    setActiveTab('diary');
-  }
-
-  function handleRecordAiCourseInDiary(rec: AiRecommendation, weather: WeatherCondition) {
-    const regionGroup: RegionGroup = rec.regionLabel.includes('경기') ? '경기' : '서울';
-    const areaName = rec.regionLabel.replace(/^(서울|경기)\s*/, '').trim() || rec.regionLabel;
-    setDiaryPrefill({
-      title: rec.courseTitle.slice(0, 80),
-      visitedDate: getTodayIso(),
-      regionGroup,
-      areaName: areaName.slice(0, 40),
-      weather,
-      setting: rec.settingType,
-      placesText: rec.stops.map((s) => s.name).join(', '),
-      rating: 5,
-      memo: '',
-      photoKey: regionGroup === '경기' ? 'suwon' : 'seongsu',
-    });
-    setActiveTab('diary');
-  }
-
-  async function handleSaveDiaryEntry(draft: DiaryFormDraft, editingId: string | null) {
-    if (user) {
-      if (editingId) {
-        const updated = await updateCloudDiaryEntry(user.uid, editingId, draft);
-        setDiaryEntries((prev) =>
-          prev.map((item) => (item.id === editingId ? updated : item)),
+        return (
+          <RecordView
+            key={`${route.view}-${route.id}-${data.loading}`}
+            today={today}
+            entry={entry ?? null}
+            plan={plan ?? null}
+            weather={weather.report?.condition ?? null}
+            loadPhoto={data.loadPhoto}
+            onSave={async (draft, photo) => {
+              await data.saveEntry(draft, entry?.id ?? null, photo);
+              // 기록을 남긴 일정은 예정 목록에서 뺀다.
+              if (plan) updatePlanner((s) => ({ ...s, plans: s.plans.filter((p) => p.id !== plan.id) }));
+              go({ view: 'us' }, { replace: true });
+            }}
+            onDelete={async () => {
+              if (entry) await data.deleteEntry(entry.id);
+              go({ view: 'us' }, { replace: true });
+            }}
+            onBack={() => back({ view: 'us' })}
+          />
         );
-      } else {
-        const created = await createCloudDiaryEntry(user, draft);
-        setDiaryEntries((prev) => [created, ...prev]);
       }
-      return;
-    }
-
-    // Local preview persistence
-    const now = Date.now();
-    const places = draft.placesText
-      .split(/[,\n/·]/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 8);
-
-    if (editingId) {
-      setDiaryEntries((prev) => {
-        const next = prev.map((item) =>
-          item.id === editingId
-            ? {
-                ...item,
-                title: draft.title.trim(),
-                visitedDate: draft.visitedDate,
-                regionGroup: draft.regionGroup,
-                areaName: draft.areaName.trim(),
-                weather: draft.weather,
-                setting: draft.setting,
-                places,
-                rating: draft.rating,
-                memo: draft.memo.trim(),
-                photoKey: draft.photoKey,
-                updatedAtMs: now,
-              }
-            : item,
-        );
-        saveLocalDiaryEntries(next);
-        return next;
-      });
-    } else {
-      const created: DiaryEntry = {
-        id: `local_${now}`,
-        ownerId: 'local-guest',
-        title: draft.title.trim(),
-        visitedDate: draft.visitedDate,
-        regionGroup: draft.regionGroup,
-        areaName: draft.areaName.trim(),
-        weather: draft.weather,
-        setting: draft.setting,
-        places,
-        rating: draft.rating,
-        memo: draft.memo.trim(),
-        photoKey: draft.photoKey,
-        createdAtMs: now,
-        updatedAtMs: now,
-      };
-      setDiaryEntries((prev) => {
-        const next = [created, ...prev];
-        saveLocalDiaryEntries(next);
-        return next;
-      });
     }
   }
 
-  async function handleDeleteDiaryEntry(id: string) {
-    if (user) {
-      await deleteCloudDiaryEntry(user.uid, id);
-      setDiaryEntries((prev) => prev.filter((item) => item.id !== id));
-      return;
-    }
-    setDiaryEntries((prev) => {
-      const next = prev.filter((item) => item.id !== id);
-      saveLocalDiaryEntries(next);
-      return next;
-    });
-  }
+  const isTab = TABS.some((t) => t.view === route.view);
+  const notices = [
+    authNotice && { text: authNotice, close: () => setAuthNotice(null) },
+    data.notice && { text: data.notice, close: data.dismissNotice },
+  ].filter((n): n is { text: string; close: () => void } => Boolean(n));
 
   return (
-    <div className="min-h-screen bg-[#FFFBF6] text-[#3A2823] flex flex-col">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 bg-[#FFFBF6]/95 backdrop-blur-sm border-b border-[#EFE1D4]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('explore')}
-            className="font-rounded-display text-xl md:text-2xl text-[#3A2823] whitespace-nowrap shrink-0 cursor-pointer hover:text-[#E55B73] transition-colors"
-          >
+    <div className="min-h-dvh flex flex-col">
+      <header className="hidden md:block border-b border-line">
+        <div className="flex items-center justify-between max-w-[960px] mx-auto px-6 h-16">
+          <button type="button" onClick={() => go({ view: 'today' })} className="font-title text-2xl min-h-11">
             두빈전용앱
           </button>
+          <nav aria-label="주요 메뉴" className="flex gap-2">
+            {TABS.map((tab) => (
+              <button
+                key={tab.view}
+                type="button"
+                aria-current={route.view === tab.view ? 'page' : undefined}
+                onClick={() => go({ view: tab.view })}
+                className={`min-h-11 px-4 rounded-full text-base font-semibold ${
+                  route.view === tab.view ? 'bg-blush text-rosewood' : 'text-mocha hover:text-ink'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
 
-          {/* Zone 2: 4 concise single-line text nav links */}
-          <nav aria-label="주요 메뉴" className="hidden md:flex items-center gap-7 text-sm font-medium">
-            {NAV_ITEMS.map((item) => {
-              const active = activeTab === item.id;
+      <main
+        className={`flex-1 w-full max-w-[960px] mx-auto px-5 pt-5 md:px-6 md:py-10 ${
+          isTab ? 'pb-[calc(100px+env(safe-area-inset-bottom))]' : 'pb-6'
+        }`}
+      >
+        {notices.map((notice) => (
+          <div key={notice.text} role="status" className="flex items-center gap-2 mb-4 pl-4 pr-1 py-1.5 rounded-2xl bg-blush">
+            <p className="flex-1 py-1.5 text-[15px] leading-[22px] text-rosewood">{notice.text}</p>
+            <button type="button" onClick={notice.close} aria-label="알림 닫기" className="grid place-items-center size-11 text-rosewood">
+              <X aria-hidden="true" className="size-5" />
+            </button>
+          </div>
+        ))}
+        {renderView()}
+      </main>
+
+      {isTab && (
+        <nav aria-label="주요 메뉴" className="md:hidden fixed inset-x-0 bottom-0 z-20 bg-white border-t border-line">
+          <div className="grid grid-cols-3 max-w-[480px] mx-auto px-5 pt-2 pb-[calc(12px+env(safe-area-inset-bottom))]">
+            {TABS.map(({ view, label, icon: Icon }) => {
+              const on = route.view === view;
               return (
                 <button
-                  key={item.id}
+                  key={view}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`py-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
-                    active
-                      ? 'text-[#3A2823] border-[#E55B73]'
-                      : 'text-[#755E57] border-transparent hover:text-[#3A2823]'
+                  aria-current={on ? 'page' : undefined}
+                  onClick={() => go({ view })}
+                  className={`flex flex-col items-center justify-center gap-0.5 min-h-13 text-sm ${
+                    on ? 'text-rose font-semibold' : 'text-mocha font-medium'
                   }`}
                 >
-                  {item.label}
+                  <Icon aria-hidden="true" className="size-6" strokeWidth={on ? 2.1 : 1.8} />
+                  {label}
                 </button>
               );
             })}
-          </nav>
-
-          {/* Zone 3: 1 primary action */}
-          <button
-            type="button"
-            onClick={handleAuthClick}
-            className="px-4 py-2 text-xs font-semibold text-white bg-[#4A332D] rounded-xl hover:bg-[#3A2823] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {user ? `${(user.displayName || '두빈').slice(0, 6)} · 로그아웃` : 'Google 로그인'}
-          </button>
-        </div>
-
-        {/* Compact Mobile Navigation (well below 15% viewport height cap) */}
-        <nav
-          aria-label="모바일 메뉴"
-          className="md:hidden border-t border-[#EFE1D4] bg-[#FFFDF9] px-2 py-1.5 flex items-center justify-around gap-1"
-        >
-          {NAV_ITEMS.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                aria-current={active ? 'page' : undefined}
-                className={`px-2.5 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active ? 'text-[#C83D56] bg-[#FFEBF0]' : 'text-[#755E57]'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+          </div>
         </nav>
-      </header>
-
-      {authNotice && (
-        <div role="alert" className="max-w-6xl w-full mx-auto px-4 sm:px-6 pt-4">
-          <p className="text-xs text-[#9E2A3F] bg-[#FFF0F3] border border-[#F7C5CF] rounded-2xl px-4 py-2.5">
-            {authNotice}
-          </p>
-        </div>
       )}
+    </div>
+  );
+}
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12">
-        {activeTab === 'explore' && (
-          <SpotExplorer
-            activeRouletteDistricts={activeRouletteDistricts}
-            onToggleRouletteSpot={handleToggleRouletteSpot}
-            onRecordSpotInDiary={handleRecordSpotInDiary}
-            onNavigateToAi={() => setActiveTab('ai')}
-            onNavigateToRoulette={() => setActiveTab('roulette')}
-            diaryCount={diaryEntries.length}
-            seoulRouletteCount={seoulRouletteItems.length}
-            gyeonggiRouletteCount={gyeonggiRouletteItems.length}
-          />
-        )}
-
-        {activeTab === 'ai' && (
-          <AiWeatherPlanner
-            initialRegionTarget={aiRegionTarget}
-            onClearInitialRegion={() => setAiRegionTarget(null)}
-            onAddAiCourseToRoulette={handleAddAiCourseToRoulette}
-            onRecordAiCourseInDiary={handleRecordAiCourseInDiary}
-          />
-        )}
-
-        {activeTab === 'roulette' && (
-          <DateRoulette
-            seoulItems={seoulRouletteItems}
-            gyeonggiItems={gyeonggiRouletteItems}
-            onApplyPreset={handleApplyRoulettePreset}
-            onAddDistrictItem={handleAddDistrictRouletteItem}
-            onRemoveItem={handleRemoveRouletteItem}
-            onRecordSpotInDiary={handleRecordSpotInDiary}
-            onOpenAiForDistrict={handleOpenAiForDistrict}
-          />
-        )}
-
-        {activeTab === 'diary' && (
-          <CoupleDiary
-            entries={diaryEntries}
-            loading={diaryLoading}
-            isCloudSynced={Boolean(user)}
-            initialDraft={diaryPrefill}
-            onClearInitialDraft={() => setDiaryPrefill(null)}
-            onSaveEntry={handleSaveDiaryEntry}
-            onDeleteEntry={handleDeleteDiaryEntry}
-            onSignInRequest={handleAuthClick}
-          />
-        )}
-      </main>
-
-      <footer className="border-t border-[#EFE1D4] bg-[#FFFDF9]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#755E57]">
-          <p>두빈전용앱 · 서울과 경기의 따스한 데이트 순간을 위해</p>
-          <p>날씨 맞춤 추천 · 데이트 룰렛 · 커플 다이어리</p>
-        </div>
-      </footer>
+function Missing({ loading, onBack }: { loading: boolean; onBack: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-4 py-24 text-center">
+      <p className="text-base">{loading ? '불러오고 있어요' : '찾는 내용이 없어요.'}</p>
+      {!loading && (
+        <button type="button" onClick={onBack} className={button.pill}>
+          돌아가기
+        </button>
+      )}
     </div>
   );
 }

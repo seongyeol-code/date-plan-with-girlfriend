@@ -46,6 +46,11 @@ test('Dirty Dozen security invariants are enforced in Firestore security rules',
   // 11. Rating bounds 1..5
   assert.match(rulesContent, /data\.rating >= 1[\s\S]*data\.rating <= 5/);
 
+  // 새 컬렉션도 본인만 읽고 쓰며 크기 제한이 앱과 같다
+  assert.match(rulesContent, /match \/planner\/\{docId\}[\s\S]*isValidPlanner\(incoming\(\), userId\)/);
+  assert.match(rulesContent, /match \/diaryPhotos\/\{entryId\}[\s\S]*isValidDiaryPhoto\(incoming\(\), userId\)/);
+  assert.match(rulesContent, new RegExp(`data\\.image\\.size\\(\\) <= ${900_000}`));
+
   // 12. Valid date regex YYYY-MM-DD
   assert.match(rulesContent, /data\.visitedDate\.matches\('\^\[0-9\]\{4\}-\[0-9\]\{2\}-\[0-9\]\{2\}\$'\)/);
 });
