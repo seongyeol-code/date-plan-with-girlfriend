@@ -115,7 +115,12 @@ export function TodayView({ today, turn, onTurn, been, regionKey, onRegionChange
       ) : (
         <section aria-label="오늘의 추천 코스" className="bg-white border border-line rounded-3xl overflow-hidden">
           <div className="relative">
-            <CoursePhoto photoKey={course.photoKey} className="block w-full h-[clamp(180px,32vh,280px)]" />
+            <CoursePhoto
+              photoKey={course.photoKey}
+              courseId={course.id}
+              large
+              className="block w-full h-[clamp(180px,32vh,280px)]"
+            />
             <SaveButton
               saved={savedIds.includes(course.id)}
               name={course.name}
@@ -164,7 +169,7 @@ export function TodayView({ today, turn, onTurn, been, regionKey, onRegionChange
             onClick={() => go({ view: 'course', id: newPlace.id })}
             className="flex items-center gap-3.5 w-full p-3 pr-3.5 rounded-3xl border border-line bg-white text-left hover:bg-soft transition-colors"
           >
-            <CoursePhoto photoKey={newPlace.photoKey} decorative className="size-16 rounded-2xl shrink-0" />
+            <CoursePhoto photoKey={newPlace.photoKey} courseId={newPlace.id} decorative className="size-16 rounded-2xl shrink-0" />
             <span className="flex flex-col flex-1 min-w-0">
               <span className="text-[15px] font-semibold text-rosewood">안 가본 동네 ㄱ?</span>
               <span className="font-title text-[19px] leading-[26px] truncate">{newPlace.name}</span>

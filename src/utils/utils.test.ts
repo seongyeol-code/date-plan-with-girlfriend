@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ALL_COURSES, CURATED_COURSES, USUAL_DISTRICTS, WEATHER_REGIONS, defaultDistricts } from '../data/courses';
 import { cleanCode, givenName, isInviteCode, makeInviteCode, showCode, withAnd } from './couple';
-import { courseForDistrict, courseFromAi, filterCourses, pickNewPlace, pickTodayCourse, planFromCourse, todayCourses, todayHeadline } from './courses';
+import { courseForDistrict, courseFromAi, courseIdByName, filterCourses, pickNewPlace, pickTodayCourse, planFromCourse, todayCourses, todayHeadline } from './courses';
 import { WEATHER_HEADLINES } from '../data/headlines';
+import { COURSE_PHOTOS, LICENSE_URLS, photoOf, photoUrl } from '../data/photos';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
 import { splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
@@ -25,6 +27,32 @@ test('코스 데이터: 서울 10구와 경기 10시가 겹치지 않고, 모든
     assert.ok(c.stops.every((s) => s.place && s.note && s.query), c.name);
     assert.ok(c.stops.some((s) => s.kind === 'place'), c.name);
   }
+});
+
+test('코스 사진: 실제 코스에만 붙고, 주소와 작가·라이선스가 맞다', () => {
+  const ids = new Set(ALL_COURSES.map((c) => c.id));
+  const files = new Set<string>();
+  for (const [id, photo] of Object.entries(COURSE_PHOTOS)) {
+    assert.ok(ids.has(id), id);
+    assert.ok(photo.subject && photo.author && LICENSE_URLS[photo.license], id);
+    assert.doesNotMatch(photo.file, /[?#%&_]/, id);
+    const hash = createHash('md5').update(photo.file.replaceAll(' ', '_')).digest('hex');
+    assert.equal(photo.dir, `${hash[0]}/${hash.slice(0, 2)}`, id);
+    assert.ok(!files.has(photo.file), `${id}: 같은 사진을 두 번 썼다`);
+    files.add(photo.file);
+  }
+  assert.equal(
+    photoUrl(COURSE_PHOTOS['yeongdeungpo-seonyudo'], 960),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f4/Seonyudo_Park.jpg/960px-Seonyudo_Park.jpg',
+  );
+  assert.equal(photoOf('constructor'), null);
+  assert.equal(photoOf(undefined), null);
+});
+
+test('다이어리 제목이 코스 이름과 같을 때만 그 코스 사진을 쓴다', () => {
+  assert.equal(new Set(ALL_COURSES.map((c) => c.name)).size, ALL_COURSES.length);
+  assert.equal(courseIdByName('선유도공원 산책'), 'yeongdeungpo-seonyudo');
+  assert.equal(courseIdByName('우리끼리 산책'), undefined);
 });
 
 const WEATHERS: WeatherCondition[] = ['sunny', 'rainy', 'cloudy', 'cold', 'hot'];

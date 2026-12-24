@@ -80,7 +80,7 @@ export function CoursesView({ filter, onFilter, savedIds, onToggleSaved, go }: P
                 onClick={() => go({ view: 'course', id: course.id })}
                 className="flex flex-1 items-center gap-3.5 min-w-0 text-left group"
               >
-                <CoursePhoto photoKey={course.photoKey} decorative className="size-23 rounded-[18px] shrink-0" />
+                <CoursePhoto photoKey={course.photoKey} courseId={course.id} decorative className="size-23 rounded-[18px] shrink-0" />
                 <span className="flex flex-col gap-1 min-w-0">
                   <span className="text-[17px] leading-6 font-semibold group-hover:text-rose">{course.name}</span>
                   <span className="text-[15px] leading-[21px] text-mocha truncate">

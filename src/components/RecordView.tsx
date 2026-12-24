@@ -6,6 +6,7 @@ import type { DatePlan, DiaryDraft, DiaryEntry, WeatherCondition } from '../type
 import { longDate } from '../utils/dates';
 import { DIARY_LIMITS, RATING_WORDS, splitPlaces, validateDiary, type DiaryErrors } from '../utils/diary';
 import type { LoadPhoto } from './EntryPhoto';
+import { courseIdByName } from '../utils/courses';
 import { BackButton, BottomBar, button, CoursePhoto, Mascot } from './ui';
 
 interface Props {
@@ -184,7 +185,12 @@ export function RecordView(props: Props) {
             aria-label={`${draft.title}, ${longDate(draft.visitedDate)}. 고치기`}
             className="flex items-center gap-3.5 w-full p-3 pr-4 rounded-[20px] border border-line bg-white text-left"
           >
-            <CoursePhoto photoKey={draft.photoKey} decorative className="size-14 rounded-[14px] shrink-0" />
+            <CoursePhoto
+              photoKey={draft.photoKey}
+              courseId={courseIdByName(draft.title)}
+              decorative
+              className="size-14 rounded-[14px] shrink-0"
+            />
             <span className="flex flex-col flex-1 gap-0.5 min-w-0">
               <span className="text-[17px] leading-6 font-semibold truncate">{draft.title}</span>
               <span className="text-[15px] text-mocha">{longDate(draft.visitedDate)}</span>

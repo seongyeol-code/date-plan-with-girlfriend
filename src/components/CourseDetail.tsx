@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { MapPin, Search } from 'lucide-react';
 import { SETTING_LABELS } from '../data/courses';
+import { LICENSE_URLS, photoOf, photoPageUrl } from '../data/photos';
 import type { Course } from '../types';
 import { isIsoDate, longDate, quickDays } from '../utils/dates';
 import { kakaoMapSearchUrl } from '../utils/kakaoMap';
@@ -29,6 +30,8 @@ export function CourseDetail({
   onBack,
 }: Props) {
   const [open, setOpen] = useState(false);
+  const [photoShown, setPhotoShown] = useState(true);
+  const photo = photoShown ? photoOf(course.id) : null;
   const days = quickDays(today);
   const [date, setDate] = useState(plannedDate ?? days[1].iso);
   const quick = days.find((d) => d.iso === date);
@@ -37,7 +40,13 @@ export function CourseDetail({
   return (
     <div className="max-w-[480px] mx-auto">
       <div className="relative -mx-5 -mt-5 md:mx-0 md:mt-0">
-        <CoursePhoto photoKey={course.photoKey} className="block w-full h-[clamp(190px,32vh,280px)] md:rounded-3xl" />
+        <CoursePhoto
+          photoKey={course.photoKey}
+          courseId={course.id}
+          large
+          onShown={setPhotoShown}
+          className="block w-full h-[clamp(190px,32vh,280px)] md:rounded-3xl"
+        />
         <BackButton onClick={onBack} className="absolute left-4 top-4 bg-white" />
         {onToggleSaved && (
           <SaveButton saved={saved} name={course.name} onToggle={onToggleSaved} className="absolute right-4 top-4 bg-white" />
@@ -91,6 +100,25 @@ export function CourseDetail({
           <button type="button" onClick={onCancelPlan} className={`${button.text} self-center`}>
             이 일정 지우기
           </button>
+        )}
+
+        {photo && (
+          <p className="text-[13px] leading-5 text-mocha">
+            사진: {photo.subject} ·{' '}
+            <a href={photoPageUrl(photo)} target="_blank" rel="noopener noreferrer" className="py-1 underline underline-offset-2">
+              {photo.author}
+            </a>{' '}
+            ·{' '}
+            <a
+              href={LICENSE_URLS[photo.license]}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-1 underline underline-offset-2"
+            >
+              {photo.license}
+            </a>{' '}
+            (일부를 잘랐어요)
+          </p>
         )}
       </div>
 

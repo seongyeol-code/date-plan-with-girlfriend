@@ -1,3 +1,4 @@
+import { ALL_COURSES } from '../data/courses';
 import type {
   AiRecommendation,
   Course,
@@ -173,4 +174,9 @@ export function courseFromPlan(plan: DatePlan): Course {
     tip: plan.tip,
     stops: plan.stops,
   };
+}
+
+/** 다이어리에는 코스 번호가 없어서, 제목을 그대로 둔 기록만 이름으로 코스를 찾는다. */
+export function courseIdByName(name: string): string | undefined {
+  return ALL_COURSES.find((c) => c.name === name)?.id;
 }
