@@ -225,7 +225,7 @@ function AppShell() {
       case 'plan': {
         const plan = route.view === 'plan' ? couple.plans.find((p) => p.id === route.id) : undefined;
         const course = plan ? courseFromPlan(plan) : route.view === 'course' ? findCourse(route.id) : null;
-        if (!course) return <Missing loading={data.loading} onBack={() => go({ view: 'courses' }, { replace: true })} />;
+        if (!course) return <Missing loading={data.loading} onBack={() => go({ view: 'courses' })} />;
         const canSave = ALL_COURSES.some((c) => c.id === course.id);
         return (
           <CourseDetail
@@ -242,7 +242,7 @@ function AppShell() {
             }}
             onCancelPlan={() => {
               if (plan) couple.removePlan(plan.id);
-              go({ view: 'us' }, { replace: true });
+              go({ view: 'us' });
             }}
             onBack={() => back({ view: plan ? 'us' : 'courses' })}
           />
@@ -265,7 +265,7 @@ function AppShell() {
               />
             );
           }
-          return <Missing loading={data.loading} onBack={() => go({ view: 'us' }, { replace: true })} />;
+          return <Missing loading={data.loading} onBack={() => go({ view: 'us' })} />;
         }
         return (
           <RecordView
@@ -279,11 +279,11 @@ function AppShell() {
               await data.saveEntry(draft, entry?.id ?? null, photo);
               // 기록을 남긴 일정은 예정 목록에서 뺀다.
               if (plan) couple.removePlan(plan.id);
-              go({ view: 'us' }, { replace: true });
+              go({ view: 'us' });
             }}
             onDelete={async () => {
               if (entry) await data.deleteEntry(entry.id);
-              go({ view: 'us' }, { replace: true });
+              go({ view: 'us' });
             }}
             onBack={() => back({ view: 'us' })}
           />
