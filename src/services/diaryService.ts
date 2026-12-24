@@ -5,13 +5,14 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
   where,
+  type DocumentData,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, logFirestoreError } from '../firebase';
@@ -88,35 +89,46 @@ function toMs(value: unknown): number {
   return typeof value === 'number' ? value : Date.now();
 }
 
+function toDiaryEntry(uid: string, id: string, data: DocumentData): DiaryEntry {
+  return {
+    id,
+    ownerId: uid,
+    title: String(data.title ?? ''),
+    visitedDate: String(data.visitedDate ?? ''),
+    regionGroup: data.regionGroup === '경기' ? '경기' : '서울',
+    areaName: String(data.areaName ?? ''),
+    weather: data.weather ?? 'sunny',
+    setting: data.setting ?? 'hybrid',
+    places: Array.isArray(data.places) ? data.places.map(String) : [],
+    rating: Number(data.rating ?? 5),
+    memo: String(data.memo ?? ''),
+    photoKey: data.photoKey ?? 'seongsu',
+    createdAtMs: toMs(data.createdAt),
+    updatedAtMs: toMs(data.updatedAt),
+  };
+}
+
+/** 정렬까지 서버에 맡기면 별도 색인을 만들어야 해서, 순서는 화면에서 맞춘다. */
+function diaryQuery(uid: string) {
+  return query(collection(db, 'users', uid, 'diaryEntries'), where('ownerId', '==', uid), limit(1000));
+}
+
+/** 이어진 상대의 기록. 상대가 새로 남기면 바로 알려준다. */
+export function watchDiary(uid: string, onChange: (entries: DiaryEntry[]) => void, onError: () => void) {
+  return onSnapshot(
+    diaryQuery(uid),
+    (snap) => onChange(snap.docs.map((d) => toDiaryEntry(uid, d.id, d.data()))),
+    (error) => {
+      logFirestoreError(error, 'list', 'users/{partner}/diaryEntries');
+      onError();
+    },
+  );
+}
+
 export async function fetchCloudDiary(uid: string): Promise<DiaryEntry[]> {
   try {
-    const snap = await getDocs(
-      query(
-        collection(db, 'users', uid, 'diaryEntries'),
-        where('ownerId', '==', uid),
-        orderBy('visitedDate', 'desc'),
-        limit(200),
-      ),
-    );
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ownerId: uid,
-        title: String(data.title ?? ''),
-        visitedDate: String(data.visitedDate ?? ''),
-        regionGroup: data.regionGroup === '경기' ? '경기' : '서울',
-        areaName: String(data.areaName ?? ''),
-        weather: data.weather ?? 'sunny',
-        setting: data.setting ?? 'hybrid',
-        places: Array.isArray(data.places) ? data.places.map(String) : [],
-        rating: Number(data.rating ?? 5),
-        memo: String(data.memo ?? ''),
-        photoKey: data.photoKey ?? 'seongsu',
-        createdAtMs: toMs(data.createdAt),
-        updatedAtMs: toMs(data.updatedAt),
-      } satisfies DiaryEntry;
-    });
+    const snap = await getDocs(diaryQuery(uid));
+    return snap.docs.map((d) => toDiaryEntry(uid, d.id, d.data()));
   } catch (error) {
     logFirestoreError(error, 'list', `users/${uid}/diaryEntries`);
     throw error;
@@ -149,6 +161,15 @@ export async function updateCloudDiary(uid: string, id: string, draft: DiaryDraf
   } catch (error) {
     logFirestoreError(error, 'update', `users/${uid}/diaryEntries/${id}`);
     throw error;
+  }
+}
+
+/** 내용은 그대로 두고 수정 시각만 새로 적는다. */
+export async function touchCloudDiary(uid: string, id: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'diaryEntries', id), { updatedAt: serverTimestamp() });
+  } catch (error) {
+    logFirestoreError(error, 'update', `users/${uid}/diaryEntries/${id}`);
   }
 }
 

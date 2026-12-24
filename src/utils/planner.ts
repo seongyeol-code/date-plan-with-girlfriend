@@ -28,7 +28,7 @@ function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
 }
 
-function toPlan(value: unknown): DatePlan | null {
+export function toPlan(value: unknown): DatePlan | null {
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
   const date = text(v.date, 10);
@@ -78,7 +78,7 @@ export function sanitizePlanner(raw: unknown): PlannerState {
       .map(toPlan)
       .filter((p): p is DatePlan => p !== null)
       .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(0, PLANNER_LIMITS.PLANS),
+      .slice(-PLANNER_LIMITS.PLANS),
     firstMetDate: isIsoDate(text(v.firstMetDate, 10)) ? text(v.firstMetDate, 10) : '',
     taste: text(v.taste, PLANNER_LIMITS.TASTE),
     roulette: { 서울: toDistricts(roulette.서울, '서울'), 경기: toDistricts(roulette.경기, '경기') },
@@ -97,8 +97,9 @@ export function mergePlanner(account: PlannerState, guest: PlannerState): Planne
   });
 }
 
+/** 가득 차면 가장 오래된 일정부터 뺀다. */
 export function addPlan(state: PlannerState, plan: DatePlan): PlannerState {
-  return { ...state, plans: [...state.plans, plan].sort((a, b) => a.date.localeCompare(b.date)).slice(0, PLANNER_LIMITS.PLANS) };
+  return { ...state, plans: [...state.plans, plan].sort((a, b) => a.date.localeCompare(b.date)).slice(-PLANNER_LIMITS.PLANS) };
 }
 
 export function toggleSaved(state: PlannerState, courseId: string): PlannerState {

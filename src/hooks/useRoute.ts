@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 export type Tab = 'today' | 'courses' | 'us';
 export type Route =
   | { view: Tab | 'roulette' | 'ai' }
-  | { view: 'course' | 'plan' | 'record' | 'entry'; id: string };
+  | { view: 'course' | 'plan' | 'record' | 'entry' | 'connect'; id: string };
 
 function parse(hash: string): Route {
   const [view = '', rawId = ''] = hash.replace(/^#\/?/, '').split('/');
@@ -23,6 +23,8 @@ function parse(hash: string): Route {
     case 'plan':
     case 'entry':
       return id ? { view, id } : { view: 'today' };
+    case 'connect':
+      return { view, id: id || 'start' };
     case 'record':
       return { view, id: id || 'new' };
     default:

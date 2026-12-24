@@ -36,6 +36,99 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
+    // 둘이 연결하기 -------------------------------------------------------
+    function coupleDoc(coupleId) {
+      return get(/databases/$(database)/documents/couples/$(coupleId)).data;
+    }
+
+    // 상대방이 스스로 가리키고 있는 연결에 두 사람이 모두 들어 있고, 끊기지 않았을 때만 참이다.
+    function isPartnerOf(userId) {
+      let link = get(/databases/$(database)/documents/users/$(userId)/couple/main).data;
+      let couple = coupleDoc(link.coupleId);
+      return isSignedIn()
+        && couple.status == 'active'
+        && couple.members.hasAll([userId, request.auth.uid]);
+    }
+
+    function isMember(coupleId) {
+      return isSignedIn() && request.auth.uid in coupleDoc(coupleId).members;
+    }
+
+    function isActiveMember(coupleId) {
+      let couple = coupleDoc(coupleId);
+      return isVerifiedUser() && couple.status == 'active' && request.auth.uid in couple.members;
+    }
+
+    function isInviteCode(code) {
+      return code is string && code.matches('^[A-HJ-NP-Z2-9]{8}$');
+    }
+
+    function isDateOrEmpty(value) {
+      return value is string && (value == '' || value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+
+    function isShownName(value) {
+      return value is string && value.size() >= 1 && value.size() <= 20;
+    }
+
+    function isValidCouple(data) {
+      return data.keys().hasAll(['members', 'names', 'status', 'inviteCode', 'firstMetDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['members', 'names', 'status', 'inviteCode', 'firstMetDate', 'createdAt', 'updatedAt'])
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.names is map
+        && data.names.keys().hasOnly(data.members)
+        && data.status in ['waiting', 'active', 'ended']
+        && isInviteCode(data.inviteCode)
+        && isDateOrEmpty(data.firstMetDate)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // 초대를 기다리는 연결에, 유효한 초대가 남아 있을 때, 자기 자신만 더할 수 있다.
+    function isJoining(before, after) {
+      return before.status == 'waiting'
+        && before.members.size() == 1
+        && !(request.auth.uid in before.members)
+        && get(/databases/$(database)/documents/invites/$(before.inviteCode)).data.expiresAt > request.time
+        && after.status == 'active'
+        && after.members == before.members.concat([request.auth.uid])
+        && isShownName(after.names[request.auth.uid])
+        && after.names.diff(before.names).affectedKeys().hasOnly([request.auth.uid])
+        && after.diff(before).affectedKeys().hasOnly(['members', 'names', 'status', 'updatedAt']);
+    }
+
+    function isEditingShared(before, after) {
+      return before.status == 'active'
+        && request.auth.uid in before.members
+        && after.diff(before).affectedKeys().hasOnly(['firstMetDate', 'updatedAt']);
+    }
+
+    function isEnding(before, after) {
+      return before.status in ['waiting', 'active']
+        && request.auth.uid in before.members
+        && after.status == 'ended'
+        && after.diff(before).affectedKeys().hasOnly(['status', 'updatedAt']);
+    }
+
+    function isValidSharedPlan(data) {
+      return data.keys().hasAll(['courseId', 'date', 'title', 'regionGroup', 'areaName', 'setting', 'photoKey', 'duration', 'tip', 'stops', 'createdBy', 'updatedAt'])
+        && data.keys().hasOnly(['courseId', 'date', 'title', 'regionGroup', 'areaName', 'setting', 'photoKey', 'duration', 'tip', 'stops', 'createdBy', 'updatedAt'])
+        && data.courseId is string && data.courseId.size() <= 80
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.regionGroup in ['서울', '경기']
+        && data.areaName is string && data.areaName.size() <= 40
+        && data.setting in ['indoor', 'outdoor', 'hybrid']
+        && data.photoKey in ['seongsu', 'seochon', 'hangang', 'paju', 'suwon']
+        && data.duration is string && data.duration.size() <= 40
+        && data.tip is string && data.tip.size() <= 400
+        && data.stops is list && data.stops.size() <= 6
+        && data.createdBy is string
+        && data.updatedAt == request.time;
+    }
+
     // Entity Validation Blueprints (synchronized verbatim with firebase-blueprint.json)
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
@@ -173,12 +266,12 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidId(userId)
           && isValidId(entryId)
-          && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && existing().ownerId == userId
+          && (isOwner(userId) || isPartnerOf(userId));
         allow list: if isSignedIn()
           && isValidId(userId)
-          && isOwner(userId)
-          && existing().ownerId == request.auth.uid;
+          && existing().ownerId == userId
+          && (isOwner(userId) || isPartnerOf(userId));
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(entryId)
@@ -231,7 +324,7 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidId(userId)
           && isValidId(entryId)
-          && isOwner(userId);
+          && (isOwner(userId) || isPartnerOf(userId));
         allow list: if false;
         allow create, update: if isVerifiedUser()
           && isValidId(userId)
@@ -244,6 +337,24 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(entryId)
           && isOwner(userId);
+      }
+
+      // Collection 6: /users/{userId}/couple/main (지금 이어진 연결을 가리킨다)
+      match /couple/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && docId == 'main' && isOwner(userId);
+        allow list: if false;
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && docId == 'main'
+          && isOwner(userId)
+          && incoming().keys().hasAll(['ownerId', 'coupleId', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'coupleId', 'updatedAt'])
+          && incoming().ownerId == userId
+          && isValidId(incoming().coupleId)
+          && incoming().updatedAt == request.time
+          && request.auth.uid in getAfter(/databases/$(database)/documents/couples/$(incoming().coupleId)).data.members
+          && parentUserExists(userId);
+        allow delete: if isVerifiedUser() && isValidId(userId) && docId == 'main' && isOwner(userId);
       }
 
       // Collection 3: /users/{userId}/rouletteItems/{itemId}
@@ -271,6 +382,60 @@ service cloud.firestore {
           && isOwner(userId)
           && existing().ownerId == request.auth.uid;
       }
+    }
+
+    // Collection 7: /couples/{coupleId} (두 사람의 연결)
+    match /couples/{coupleId} {
+      allow get: if isSignedIn() && request.auth.uid in existing().members;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(coupleId)
+        && isValidCouple(incoming())
+        && incoming().status == 'waiting'
+        && incoming().members == [request.auth.uid]
+        && isShownName(incoming().names[request.auth.uid])
+        && incoming().createdAt == request.time
+        && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.coupleId == coupleId;
+      allow update: if isVerifiedUser()
+        && isValidCouple(incoming())
+        && (isJoining(existing(), incoming())
+          || isEditingShared(existing(), incoming())
+          || isEnding(existing(), incoming()));
+      allow delete: if false;
+
+      // Collection 8: /couples/{coupleId}/plans/{planId} (함께 보는 일정)
+      match /plans/{planId} {
+        allow get, list: if isMember(coupleId);
+        allow create: if isActiveMember(coupleId)
+          && isValidId(planId)
+          && isValidSharedPlan(incoming())
+          && incoming().createdBy == request.auth.uid;
+        allow update: if isActiveMember(coupleId)
+          && isValidSharedPlan(incoming())
+          && incoming().createdBy == existing().createdBy;
+        allow delete: if isActiveMember(coupleId);
+      }
+    }
+
+    // Collection 9: /invites/{code} (하루 동안 쓸 수 있는 초대 코드)
+    match /invites/{code} {
+      allow get: if isVerifiedUser() && isInviteCode(code);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isInviteCode(code)
+        && incoming().keys().hasAll(['ownerId', 'ownerName', 'coupleId', 'createdAt', 'expiresAt'])
+        && incoming().keys().hasOnly(['ownerId', 'ownerName', 'coupleId', 'createdAt', 'expiresAt'])
+        && incoming().ownerId == request.auth.uid
+        && isShownName(incoming().ownerName)
+        && isValidId(incoming().coupleId)
+        && incoming().createdAt == request.time
+        && incoming().expiresAt is timestamp
+        && incoming().expiresAt > request.time
+        && incoming().expiresAt <= request.time + duration.value(25, 'h')
+        && getAfter(/databases/$(database)/documents/couples/$(incoming().coupleId)).data.members == [request.auth.uid]
+        && getAfter(/databases/$(database)/documents/couples/$(incoming().coupleId)).data.inviteCode == code;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && existing().ownerId == request.auth.uid;
     }
   }
 }

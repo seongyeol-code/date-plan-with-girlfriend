@@ -5,6 +5,7 @@ import { shrinkPhoto } from '../services/photoService';
 import type { DatePlan, DiaryDraft, DiaryEntry, WeatherCondition } from '../types';
 import { longDate } from '../utils/dates';
 import { DIARY_LIMITS, RATING_WORDS, splitPlaces, validateDiary, type DiaryErrors } from '../utils/diary';
+import type { LoadPhoto } from './EntryPhoto';
 import { BackButton, BottomBar, button, CoursePhoto, Mascot } from './ui';
 
 interface Props {
@@ -14,7 +15,7 @@ interface Props {
   /** 잡아 둔 일정에서 넘어왔으면 그 일정 */
   plan: DatePlan | null;
   weather: WeatherCondition | null;
-  loadPhoto: (id: string) => Promise<string | null>;
+  loadPhoto: LoadPhoto;
   onSave: (draft: DiaryDraft, photo: PhotoChange) => Promise<void>;
   onDelete: () => Promise<void>;
   onBack: () => void;
@@ -50,16 +51,18 @@ export function RecordView(props: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
 
   const entryId = entry?.id;
+  const ownerId = entry?.ownerId;
+  const updatedAtMs = entry?.updatedAtMs ?? 0;
   useEffect(() => {
-    if (!entryId) return;
+    if (!entryId || !ownerId) return;
     let alive = true;
-    void loadPhoto(entryId).then((data) => {
+    void loadPhoto({ id: entryId, ownerId, updatedAtMs }).then((data) => {
       if (alive) setPhoto(data);
     });
     return () => {
       alive = false;
     };
-  }, [entryId, loadPhoto]);
+  }, [entryId, ownerId, updatedAtMs, loadPhoto]);
 
   async function choosePhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];

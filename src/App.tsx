@@ -1,25 +1,28 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { Heart, MapPin, Sun, X } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import { AiView } from './components/AiView';
+import { ConnectView } from './components/ConnectView';
 import { CourseDetail } from './components/CourseDetail';
 import { CoursesView, NO_FILTER } from './components/CoursesView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PartnerEntryView } from './components/PartnerEntryView';
 import { RecordView } from './components/RecordView';
 import { RouletteView } from './components/RouletteView';
 import { TodayView } from './components/TodayView';
 import { UsView } from './components/UsView';
 import { button } from './components/ui';
 import { ALL_COURSES, WEATHER_REGIONS } from './data/courses';
+import { useCouple } from './hooks/useCouple';
 import { useCoupleData } from './hooks/useCoupleData';
 import { useRoute, type Tab } from './hooks/useRoute';
 import { useWeather } from './hooks/useWeather';
-import { makeId } from './services/diaryService';
+import { byNewest, makeId } from './services/diaryService';
 import type { Course } from './types';
 import { AI_COURSE_ID, courseForDistrict, courseFromPlan, planFromCourse } from './utils/courses';
 import { todayIso } from './utils/dates';
-import { addPlan, toggleSaved } from './utils/planner';
+import { toggleSaved } from './utils/planner';
 
 const TABS: { view: Tab; label: string; icon: typeof Sun }[] = [
   { view: 'today', label: '오늘', icon: Sun },
@@ -85,6 +88,11 @@ function AppShell() {
   const weather = useWeather(regionKey);
   const data = useCoupleData(user, authReady);
   const { planner, updatePlanner } = data;
+  const couple = useCouple({ user, authReady, ready: !data.loading, planner, updatePlanner });
+  const allEntries = useMemo(
+    () => [...data.entries, ...couple.partnerEntries].sort(byNewest),
+    [data.entries, couple.partnerEntries],
+  );
 
   useEffect(
     () =>
@@ -144,12 +152,15 @@ function AppShell() {
           <UsView
             key={user?.uid ?? 'guest'}
             today={today}
-            signedIn={Boolean(user)}
+            uid={user?.uid ?? null}
+            coupleStatus={couple.status}
+            partnerId={couple.partnerId}
+            partnerName={couple.partnerName}
             loading={data.loading}
-            plans={planner.plans}
-            entries={data.entries}
-            firstMetDate={planner.firstMetDate}
-            onFirstMetDate={(date) => updatePlanner((s) => ({ ...s, firstMetDate: date }))}
+            plans={couple.plans}
+            entries={allEntries}
+            firstMetDate={couple.firstMetDate}
+            onFirstMetDate={couple.setFirstMet}
             onAuth={handleAuth}
             loadPhoto={data.loadPhoto}
             photoVersion={data.photoVersion}
@@ -184,9 +195,27 @@ function AppShell() {
             onBack={() => back({ view: 'today' })}
           />
         );
+      case 'connect':
+        return (
+          <ConnectView
+            key={user?.uid ?? 'guest'}
+            signedIn={Boolean(user)}
+            accountName={user?.displayName ?? ''}
+            status={couple.status}
+            couple={couple.couple}
+            partnerName={couple.partnerName}
+            codeFromLink={route.id === 'start' ? '' : route.id}
+            onAuth={handleAuth}
+            onInvite={couple.invite}
+            onFindInvite={couple.findInvite}
+            onAccept={couple.accept}
+            onLeave={couple.leave}
+            onBack={() => back({ view: 'us' })}
+          />
+        );
       case 'course':
       case 'plan': {
-        const plan = route.view === 'plan' ? planner.plans.find((p) => p.id === route.id) : undefined;
+        const plan = route.view === 'plan' ? couple.plans.find((p) => p.id === route.id) : undefined;
         const course = plan ? courseFromPlan(plan) : route.view === 'course' ? findCourse(route.id) : null;
         if (!course) return <Missing loading={data.loading} onBack={() => go({ view: 'courses' }, { replace: true })} />;
         const canSave = ALL_COURSES.some((c) => c.id === course.id);
@@ -199,15 +228,12 @@ function AppShell() {
             saved={planner.savedCourseIds.includes(course.id)}
             onToggleSaved={canSave ? () => onToggleSaved(course.id) : null}
             onPickDate={(date) => {
-              updatePlanner((s) =>
-                plan
-                  ? { ...s, plans: s.plans.map((p) => (p.id === plan.id ? { ...p, date } : p)).sort((a, b) => a.date.localeCompare(b.date)) }
-                  : addPlan(s, planFromCourse(course, date, makeId('plan'))),
-              );
+              if (plan) couple.movePlan(plan.id, date);
+              else couple.addPlan(planFromCourse(course, date, makeId('plan')));
               go({ view: 'us' });
             }}
             onCancelPlan={() => {
-              if (plan) updatePlanner((s) => ({ ...s, plans: s.plans.filter((p) => p.id !== plan.id) }));
+              if (plan) couple.removePlan(plan.id);
               go({ view: 'us' }, { replace: true });
             }}
             onBack={() => back({ view: plan ? 'us' : 'courses' })}
@@ -217,8 +243,20 @@ function AppShell() {
       case 'record':
       case 'entry': {
         const entry = route.view === 'entry' ? data.entries.find((e) => e.id === route.id) : undefined;
-        const plan = route.view === 'record' ? planner.plans.find((p) => p.id === route.id) : undefined;
+        const plan = route.view === 'record' ? couple.plans.find((p) => p.id === route.id) : undefined;
         if (route.view === 'entry' && !entry) {
+          const theirs = couple.partnerEntries.find((e) => e.id === route.id);
+          if (theirs) {
+            return (
+              <PartnerEntryView
+                entry={theirs}
+                partnerName={couple.partnerName}
+                loadPhoto={data.loadPhoto}
+                photoVersion={data.photoVersion}
+                onBack={() => back({ view: 'us' })}
+              />
+            );
+          }
           return <Missing loading={data.loading} onBack={() => go({ view: 'us' }, { replace: true })} />;
         }
         return (
@@ -232,7 +270,7 @@ function AppShell() {
             onSave={async (draft, photo) => {
               await data.saveEntry(draft, entry?.id ?? null, photo);
               // 기록을 남긴 일정은 예정 목록에서 뺀다.
-              if (plan) updatePlanner((s) => ({ ...s, plans: s.plans.filter((p) => p.id !== plan.id) }));
+              if (plan) couple.removePlan(plan.id);
               go({ view: 'us' }, { replace: true });
             }}
             onDelete={async () => {
@@ -250,6 +288,7 @@ function AppShell() {
   const notices = [
     authNotice && { text: authNotice, close: () => setAuthNotice(null) },
     data.notice && { text: data.notice, close: data.dismissNotice },
+    couple.notice && { text: couple.notice, close: couple.dismissNotice },
   ].filter((n): n is { text: string; close: () => void } => Boolean(n));
 
   return (

@@ -11,6 +11,7 @@ import {
   loadLocalDiary,
   makeId,
   saveLocalDiary,
+  touchCloudDiary,
   updateCloudDiary,
 } from '../services/diaryService';
 import {
@@ -30,9 +31,8 @@ import {
   saveLocalPhoto,
 } from '../services/photoService';
 import { emptyPlanner, mergePlanner, sanitizePlanner } from '../utils/planner';
+import { withTimeout } from '../utils/async';
 import { validateDiary } from '../utils/diary';
-
-const CLOUD_TIMEOUT_MS = 12_000;
 
 const NOTICE = {
   diaryOffline: '클라우드에 올리지 못한 기록은 이 기기에 두었어요. 다음에 열 때 다시 올릴게요.',
@@ -40,14 +40,6 @@ const NOTICE = {
   plannerOffline: '찜과 일정은 아직 이 기기에만 저장돼요.',
   photoOffline: '사진은 이 기기에만 저장했어요.',
 };
-
-/** 인터넷이 끊기면 Firestore 저장은 끝나지 않고 기다리기만 하므로 시간을 정해 둔다. */
-function withTimeout<T>(work: Promise<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error('timeout')), CLOUD_TIMEOUT_MS);
-    work.then(resolve, reject).finally(() => window.clearTimeout(timer));
-  });
-}
 
 function withLegacyRoulette(state: PlannerState): PlannerState {
   const labels = loadLegacyRouletteLabels();
@@ -60,6 +52,12 @@ function withLegacyRoulette(state: PlannerState): PlannerState {
       경기: [...state.roulette.경기, ...pick('경기')],
     },
   });
+}
+
+/** 사진이 바뀌면 기록의 수정 시각도 새로 적어서, 보고 있던 상대 화면이 사진을 다시 읽게 한다. */
+async function uploadPhoto(uid: string, id: string, data: string): Promise<void> {
+  await withTimeout(saveCloudPhoto(uid, id, data));
+  void touchCloudDiary(uid, id);
 }
 
 function toEntry(id: string, ownerId: string, draft: DiaryDraft, createdAtMs = Date.now()): DiaryEntry {
@@ -130,7 +128,7 @@ export function useCoupleData(user: User | null, authReady: boolean) {
             cloudIds.current.add(entry.id);
             moved.push({ ...entry, ...clean, ownerId: account.uid });
             const photo = await loadLocalPhoto(entry.id);
-            if (photo) await withTimeout(saveCloudPhoto(account.uid, entry.id, photo)).catch(() => undefined);
+            if (photo) await uploadPhoto(account.uid, entry.id, photo).catch(() => undefined);
           } catch {
             left.push(entry);
           }
@@ -249,14 +247,17 @@ export function useCoupleData(user: User | null, authReady: boolean) {
         const onDevice = await saveLocalPhoto(id, photo.data).then(() => true, () => false);
         let inCloud = false;
         if (uid && cloudIds.current.has(id)) {
-          inCloud = await withTimeout(saveCloudPhoto(uid, id, photo.data)).then(() => true, () => false);
+          inCloud = await uploadPhoto(uid, id, photo.data).then(() => true, () => false);
           if (onDevice && !inCloud) setNotice(NOTICE.photoOffline);
         }
         if (!onDevice && !inCloud) setNotice('기록은 남겼지만 사진은 저장하지 못했어요.');
       } else if (photo.type === 'remove') {
         photoCache.current.set(id, null);
         await deleteLocalPhoto(id);
-        if (uid && cloudIds.current.has(id)) await deleteCloudPhoto(uid, id);
+        if (uid && cloudIds.current.has(id)) {
+          await deleteCloudPhoto(uid, id);
+          void touchCloudDiary(uid, id);
+        }
       }
 
       setPhotoVersion((n) => n + 1);
@@ -285,14 +286,18 @@ export function useCoupleData(user: User | null, authReady: boolean) {
     [uid, showEntries],
   );
 
+  /** 상대가 올린 사진은 클라우드에서만 읽고 이 기기에 남기지 않는다. */
   const loadPhoto = useCallback(
-    async (id: string): Promise<string | null> => {
-      const cached = photoCache.current.get(id);
-      if (cached !== undefined) return cached;
+    async (entry: Pick<DiaryEntry, 'id' | 'ownerId' | 'updatedAtMs'>): Promise<string | null> => {
+      const { id, ownerId } = entry;
+      const theirs = !entriesNow.current.some((e) => e.id === id);
       const cache = photoCache.current;
-      let data = await loadLocalPhoto(id);
-      if (!data && uid && cloudIds.current.has(id)) data = await loadCloudPhoto(uid, id);
-      cache.set(id, data);
+      const key = theirs ? `${id}@${entry.updatedAtMs}` : id;
+      const cached = cache.get(key);
+      if (cached !== undefined) return cached;
+      let data = theirs ? await loadCloudPhoto(ownerId, id) : await loadLocalPhoto(id);
+      if (!data && !theirs && uid && cloudIds.current.has(id)) data = await loadCloudPhoto(uid, id);
+      cache.set(key, data);
       return data;
     },
     [uid],

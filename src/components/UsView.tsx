@@ -1,39 +1,57 @@
 import { useState } from 'react';
 import { ChevronRight, Plus } from 'lucide-react';
+import type { CoupleStatus } from '../hooks/useCouple';
 import type { Route } from '../hooks/useRoute';
 import type { DatePlan, DiaryEntry } from '../types';
 import { ddayLabel, daysTogether, isIsoDate, planDateLabel, shortDate, upcomingAnniversaries } from '../utils/dates';
-import { EntryPhoto } from './EntryPhoto';
+import { withAnd } from '../utils/couple';
+import { EntryPhoto, type LoadPhoto } from './EntryPhoto';
 import { button, CoursePhoto, Mascot, Sheet } from './ui';
 
 interface Props {
   today: string;
-  signedIn: boolean;
+  uid: string | null;
+  coupleStatus: CoupleStatus;
+  partnerId: string | null;
+  partnerName: string;
   loading: boolean;
   plans: DatePlan[];
   entries: DiaryEntry[];
   firstMetDate: string;
   onFirstMetDate: (date: string) => void;
   onAuth: () => void;
-  loadPhoto: (id: string) => Promise<string | null>;
+  loadPhoto: LoadPhoto;
   photoVersion: number;
   go: (route: Route) => void;
 }
 
+const CONNECT_LABEL: Record<CoupleStatus, string> = {
+  loading: '둘이 연결하기',
+  none: '둘이 연결하기',
+  waiting: '초대 보냄',
+  active: '연결됨',
+  failed: '둘이 연결하기',
+  denied: '둘이 연결하기',
+};
+
 export function UsView(props: Props) {
-  const { today, signedIn, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, go } = props;
+  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, go } = props;
   const [editingMet, setEditingMet] = useState(false);
   const [met, setMet] = useState(firstMetDate);
   const [next, ...later] = plans;
   const anniversaries = upcomingAnniversaries(today, firstMetDate, 2);
+  const editMet = () => {
+    setMet(firstMetDate);
+    setEditingMet(true);
+  };
   const box = 'flex flex-col gap-0.5 px-3.5 py-3 rounded-[18px] border border-line bg-white text-left';
 
   return (
     <div className="flex flex-col gap-6">
       <header className="flex items-center justify-between">
-        <h1 className="text-[32px] leading-10">두빈과 나</h1>
-        <button type="button" onClick={onAuth} className={button.pill}>
-          {signedIn ? '로그아웃' : 'Google 로그인'}
+        <h1 className="text-[32px] leading-10">{withAnd(partnerName || '두빈')} 나</h1>
+        <button type="button" onClick={uid ? () => go({ view: 'connect', id: 'start' }) : onAuth} className={`${button.pill} shrink-0`}>
+          {uid ? CONNECT_LABEL[coupleStatus] : 'Google 로그인'}
         </button>
       </header>
 
@@ -98,14 +116,14 @@ export function UsView(props: Props) {
             </div>
           ))}
           {firstMetDate ? (
-            <button type="button" onClick={() => setEditingMet(true)} className={box}>
+            <button type="button" onClick={editMet} className={box}>
               <span className="text-sm text-mocha">우리 만난 지</span>
               <span className="font-title text-[22px] leading-7">{daysTogether(firstMetDate, today)}일</span>
             </button>
           ) : (
             <button
               type="button"
-              onClick={() => setEditingMet(true)}
+              onClick={editMet}
               className="px-2 py-3 rounded-[18px] border-[1.5px] border-dashed border-mocha text-[15px] leading-[21px] font-medium"
             >
               처음 만난 날
@@ -149,7 +167,10 @@ export function UsView(props: Props) {
                   />
                   <span className="flex flex-col gap-0.5">
                     <span className="text-base leading-[23px] font-semibold line-clamp-2 group-hover:text-rose">{entry.title}</span>
-                    <span className="text-sm text-mocha">{shortDate(entry.visitedDate, today)}</span>
+                    <span className="text-sm text-mocha">
+                      {shortDate(entry.visitedDate, today)}
+                      {partnerId === entry.ownerId && ` · ${partnerName}`}
+                    </span>
                   </span>
                 </button>
               </li>
@@ -161,7 +182,7 @@ export function UsView(props: Props) {
             <p className="text-base leading-6">첫 데이트를 남겨볼까요?</p>
           </div>
         )}
-        {!signedIn && entries.length > 0 && (
+        {!uid && entries.length > 0 && (
           <p className="text-[15px] leading-6 text-mocha">
             지금은 이 기기에만 저장돼요. Google로 로그인하면 여기 있는 기록도 함께 계정으로 옮겨져요.
           </p>

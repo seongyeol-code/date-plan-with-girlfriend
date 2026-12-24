@@ -259,6 +259,205 @@
         "image",
         "updatedAt"
       ]
+    },
+    "CoupleLink": {
+      "title": "CoupleLink",
+      "description": "Pointer from an account to the couple it is linked to.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner's auth uid."
+        },
+        "coupleId": {
+          "type": "string",
+          "description": "Id of the document in /couples."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "coupleId",
+        "updatedAt"
+      ]
+    },
+    "Couple": {
+      "title": "Couple",
+      "description": "Two accounts that agreed to share diaries and plans.",
+      "type": "object",
+      "properties": {
+        "members": {
+          "type": "array",
+          "description": "Auth uids, inviter first. One while waiting, two once linked.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "names": {
+          "type": "object",
+          "description": "Display name chosen by each member, keyed by uid."
+        },
+        "status": {
+          "type": "string",
+          "description": "waiting, active or ended.",
+          "enum": [
+            "waiting",
+            "active",
+            "ended"
+          ]
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "Eight character invite code."
+        },
+        "firstMetDate": {
+          "type": "string",
+          "description": "YYYY-MM-DD or empty."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server time of creation.",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "members",
+        "names",
+        "status",
+        "inviteCode",
+        "firstMetDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedPlan": {
+      "title": "SharedPlan",
+      "description": "An upcoming date both members can see, move and remove.",
+      "type": "object",
+      "properties": {
+        "courseId": {
+          "type": "string",
+          "description": "Course the plan was made from."
+        },
+        "date": {
+          "type": "string",
+          "description": "YYYY-MM-DD."
+        },
+        "title": {
+          "type": "string",
+          "description": "Plan title.",
+          "maxLength": 80
+        },
+        "regionGroup": {
+          "type": "string",
+          "description": "Region.",
+          "enum": [
+            "서울",
+            "경기"
+          ]
+        },
+        "areaName": {
+          "type": "string",
+          "description": "Area name.",
+          "maxLength": 40
+        },
+        "setting": {
+          "type": "string",
+          "description": "Setting.",
+          "enum": [
+            "indoor",
+            "outdoor",
+            "hybrid"
+          ]
+        },
+        "photoKey": {
+          "type": "string",
+          "description": "Bundled picture key."
+        },
+        "duration": {
+          "type": "string",
+          "description": "Expected duration.",
+          "maxLength": 40
+        },
+        "tip": {
+          "type": "string",
+          "description": "Tip.",
+          "maxLength": 400
+        },
+        "stops": {
+          "type": "array",
+          "description": "Up to six stops of the course."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Uid of the member who added it."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "courseId",
+        "date",
+        "title",
+        "regionGroup",
+        "areaName",
+        "setting",
+        "photoKey",
+        "duration",
+        "tip",
+        "stops",
+        "createdBy",
+        "updatedAt"
+      ]
+    },
+    "Invite": {
+      "title": "Invite",
+      "description": "One-time invite, looked up by its code. Valid for a day.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Inviter's uid."
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Name shown to the invited person.",
+          "maxLength": 20
+        },
+        "coupleId": {
+          "type": "string",
+          "description": "Couple to join."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server time of creation.",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "description": "When the code stops working.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "coupleId",
+        "createdAt",
+        "expiresAt"
+      ]
     }
   },
   "firestore": {
@@ -272,7 +471,7 @@
       "schema": {
         "$ref": "#/entities/DiaryEntry"
       },
-      "description": "Private couple diary entries recording visited Seoul and Gyeonggi date courses."
+      "description": "Private couple diary entries recording visited Seoul and Gyeonggi date courses. The linked partner can read them."
     },
     "/users/{userId}/rouletteItems/{itemId}": {
       "schema": {
@@ -290,7 +489,31 @@
       "schema": {
         "$ref": "#/entities/DiaryPhoto"
       },
-      "description": "Private photo for the diary entry with the same id."
+      "description": "Private photo for the diary entry with the same id. The linked partner can read it."
+    },
+    "/users/{userId}/couple/{docId}": {
+      "schema": {
+        "$ref": "#/entities/CoupleLink"
+      },
+      "description": "Single document 'main'. Readable only by its owner."
+    },
+    "/couples/{coupleId}": {
+      "schema": {
+        "$ref": "#/entities/Couple"
+      },
+      "description": "Readable by its members only. Created together with an invite."
+    },
+    "/couples/{coupleId}/plans/{planId}": {
+      "schema": {
+        "$ref": "#/entities/SharedPlan"
+      },
+      "description": "Plans shared by both members while the couple is active."
+    },
+    "/invites/{code}": {
+      "schema": {
+        "$ref": "#/entities/Invite"
+      },
+      "description": "Any verified account can look up one exact code. Codes cannot be listed."
     }
   }
 }

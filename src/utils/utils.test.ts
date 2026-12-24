@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ALL_COURSES, CURATED_COURSES, WEATHER_REGIONS, defaultDistricts } from '../data/courses';
+import { cleanCode, givenName, isInviteCode, makeInviteCode, showCode, withAnd } from './couple';
 import { courseForDistrict, courseFromAi, filterCourses, pickTodayCourse, planFromCourse } from './courses';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
 import { splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
-import { emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
+import { addPlan, emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
 import { spinTo, winningIndex } from './wheel';
 import type { DiaryDraft, WeatherCondition } from '../types';
 
@@ -149,4 +150,32 @@ test('AI 코스는 장소 검색어에 동네를 붙인다', () => {
     '성동구',
   );
   assert.equal(course.stops[0].query, '성동구 성수연방');
+});
+
+test('초대 코드는 헷갈리는 글자가 없고, 띄어쓰기나 소문자가 섞여도 읽는다', () => {
+  for (let i = 0; i < 200; i++) assert.match(makeInviteCode(), /^[A-HJ-NP-Z2-9]{8}$/);
+  assert.equal(cleanCode(' abcd-ef23 '), 'ABCDEF23');
+  assert.equal(showCode('ABCDEF23'), 'ABCD-EF23');
+  assert.equal(isInviteCode('ABCDEF23'), true);
+  assert.equal(isInviteCode('ABCDEF20'), false);
+  assert.equal(isInviteCode('ABCDEF2'), false);
+});
+
+test('이름 뒤에 과와 와를 알맞게 붙인다', () => {
+  assert.equal(withAnd('두빈'), '두빈과');
+  assert.equal(withAnd('민지'), '민지와');
+  assert.equal(withAnd('Mina'), 'Mina와');
+  assert.equal(givenName('윤두빈'), '두빈');
+  assert.equal(givenName('두빈 윤'), '두빈');
+  assert.equal(givenName('Mina Kim'), 'Mina');
+});
+
+test('일정이 가득 차면 새 일정이 아니라 가장 오래된 일정을 뺀다', () => {
+  let state = emptyPlanner();
+  for (let i = 1; i <= 21; i++) {
+    state = addPlan(state, planFromCourse(CURATED_COURSES[0], `2027-01-${String(i).padStart(2, '0')}`, `plan_${i}`));
+  }
+  assert.equal(state.plans.length, 20);
+  assert.equal(state.plans.at(-1)?.date, '2027-01-21');
+  assert.equal(sanitizePlanner(state).plans.at(-1)?.date, '2027-01-21');
 });
