@@ -63,7 +63,12 @@ export function UsView(props: Props) {
                 <p className="text-[15px] font-semibold text-rosewood">{planDateLabel(next.date, today)}</p>
                 <h2 className="font-title text-[23px] leading-[30px]">{next.title}</h2>
               </div>
-              <CoursePhoto photoKey={next.photoKey} decorative className="size-18 rounded-[18px] shrink-0" />
+              <CoursePhoto
+                photoKey={next.photoKey}
+                courseId={next.courseId}
+                decorative
+                className="size-18 rounded-[18px] shrink-0"
+              />
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <button type="button" onClick={() => go({ view: 'plan', id: next.id })} className={`${button.soft} bg-white!`}>

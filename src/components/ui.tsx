@@ -1,6 +1,7 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, Heart } from 'lucide-react';
 import { PHOTO_ASSETS } from '../data/courses';
+import { photoOf, photoUrl } from '../data/photos';
 import type { PhotoKey } from '../types';
 
 const MASCOTS = {
@@ -14,18 +15,119 @@ export function Mascot({ variant, className = '' }: { variant: keyof typeof MASC
   return <img src={src} alt={alt} className={`object-cover rounded-[28px] shrink-0 ${className}`} />;
 }
 
-/** 옆에 같은 내용의 글이 있을 때는 decorative로 두어 화면 읽기에서 건너뛰게 한다. */
+/** 위키미디어는 한꺼번에 많이 부르면 잠깐 거절한다. 그때 다시 불러 볼 간격(ms) */
+const RETRY_AFTER = [5_000, 20_000];
+
+/**
+ * 코스의 실제 장소 사진을 보여주고, 사진이 없거나 못 불러오면 photoKey 그림을 보여준다.
+ * 옆에 같은 내용의 글이 있을 때는 decorative로 두어 화면 읽기에서 건너뛰게 한다.
+ */
 export function CoursePhoto({
   photoKey,
+  courseId,
+  large = false,
   className = '',
   decorative = false,
+  onShown,
 }: {
   photoKey: PhotoKey;
+  courseId?: string;
+  large?: boolean;
   className?: string;
   decorative?: boolean;
+  /** 실제 사진을 보여주면 true, 그림으로 바꾸면 false */
+  onShown?: (real: boolean) => void;
 }) {
+  const photo = photoOf(courseId);
+  if (photo) {
+    const src = photoUrl(photo, large ? 960 : 330);
+    // 코스가 바뀌면 새로 그려서, 사진이 오는 동안 앞 코스 사진이 남아 있지 않게 한다.
+    return <PlacePhotoImage key={src} {...{ src, photoKey, large, className, decorative, onShown }} alt={photo.subject} />;
+  }
+  return <DrawnPhoto photoKey={photoKey} className={className} decorative={decorative} />;
+}
+
+function DrawnPhoto({ photoKey, className, decorative }: { photoKey: PhotoKey; className: string; decorative: boolean }) {
   const asset = PHOTO_ASSETS[photoKey] ?? PHOTO_ASSETS.seongsu;
   return <img src={asset.src} alt={decorative ? '' : asset.alt} className={`object-cover ${className}`} />;
+}
+
+function PlacePhotoImage({
+  src,
+  alt,
+  photoKey,
+  large,
+  className,
+  decorative,
+  onShown,
+}: {
+  src: string;
+  alt: string;
+  photoKey: PhotoKey;
+  large: boolean;
+  className: string;
+  decorative: boolean;
+  onShown?: (real: boolean) => void;
+}) {
+  const spot = useRef<HTMLSpanElement>(null);
+  const [near, setNear] = useState(large);
+  const [failed, setFailed] = useState(false);
+
+  // 브라우저의 loading="lazy"는 화면 밖 수십 장까지 미리 불러서, 곧 보일 것만 직접 고른다.
+  useEffect(() => {
+    if (near || !spot.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setNear(true);
+      },
+      { rootMargin: '200px 0px' },
+    );
+    observer.observe(spot.current);
+    return () => observer.disconnect();
+  }, [near]);
+
+  useEffect(() => {
+    if (!failed) return;
+    let timer = 0;
+    let alive = true;
+    const retry = (turn: number) => {
+      if (turn >= RETRY_AFTER.length) return;
+      timer = window.setTimeout(() => {
+        const probe = new Image();
+        probe.onload = () => {
+          if (!alive) return;
+          setFailed(false);
+          onShown?.(true);
+        };
+        probe.onerror = () => {
+          if (alive) retry(turn + 1);
+        };
+        probe.src = src;
+      }, RETRY_AFTER[turn]);
+    };
+    retry(0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+    // onShown은 부모가 그릴 때마다 새로 만들어져서 넣으면 기다리던 시간이 처음으로 돌아간다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failed, src]);
+
+  if (!near) return <span ref={spot} aria-hidden="true" className={`block bg-soft ${className}`} />;
+  if (failed) return <DrawnPhoto photoKey={photoKey} className={className} decorative={decorative} />;
+  return (
+    <img
+      src={src}
+      alt={decorative ? '' : alt}
+      decoding="async"
+      onError={() => {
+        setFailed(true);
+        onShown?.(false);
+      }}
+      className={`object-cover bg-soft ${className}`}
+    />
+  );
 }
 
 export const button = {

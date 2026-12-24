@@ -1,3 +1,4 @@
+import { ALL_COURSES } from '../data/courses';
 import type {
   AiRecommendation,
   Course,
@@ -7,6 +8,8 @@ import type {
   SettingType,
   WeatherCondition,
 } from '../types';
+import { DEFAULT_HEADLINE, WEATHER_HEADLINES } from '../data/headlines';
+import { daysBetween } from './dates';
 
 export interface CourseFilter {
   region: RegionGroup | '';
@@ -31,18 +34,63 @@ export function filterCourses(courses: Course[], filter: CourseFilter, savedIds:
   });
 }
 
-/** 같은 날에는 같은 코스가 나오도록 날짜로 고른다. 날씨를 모르면 날씨 조건 없이 고른다. */
+interface Place {
+  group: RegionGroup;
+  district: string;
+}
+
+/** 고른 구나 시에서 날씨에 맞는 코스들. 맞는 코스가 없어도 다른 동네로 넘어가지 않는다. */
+export function todayCourses(courses: Course[], place: Place, condition: WeatherCondition | null): Course[] {
+  const here = courses.filter((c) => c.regionGroup === place.group && c.district === place.district);
+  if (here.length === 0) return [courseForDistrict(courses, place.group, place.district)];
+  const matched = condition ? here.filter((c) => c.bestWeather.includes(condition)) : here;
+  return matched.length > 0 ? matched : here;
+}
+
+/** 같은 날에는 같은 코스가 나오도록 날짜로 고른다. turn은 "다른 코스"를 누른 횟수. */
 export function pickTodayCourse(
   courses: Course[],
-  regionGroup: RegionGroup,
+  place: Place,
   condition: WeatherCondition | null,
   dateIso: string,
+  turn = 0,
 ): Course {
-  const inRegion = courses.filter((c) => c.regionGroup === regionGroup);
-  const matched = condition ? inRegion.filter((c) => c.bestWeather.includes(condition)) : inRegion;
-  const pool = matched.length > 0 ? matched : inRegion;
-  const seed = Number(dateIso.replaceAll('-', ''));
-  return pool[seed % pool.length];
+  const pool = todayCourses(courses, place, condition);
+  return pool[(daysBetween('1970-01-01', dateIso) + turn) % pool.length];
+}
+
+/**
+ * 아직 안 가본 동네의 코스 하나. 다이어리와 일정에 있는 동네, 자주 가는 동네, 지금 고른 동네는 뺀다.
+ * 남은 동네가 없으면 null.
+ */
+export function pickNewPlace(
+  courses: Course[],
+  places: Place[],
+  current: Place,
+  usual: string[],
+  been: { title: string; areaName: string }[],
+  condition: WeatherCondition | null,
+  dateIso: string,
+): Course | null {
+  const skip = new Set([current.district, ...usual]);
+  for (const course of courses) {
+    if (been.some((b) => b.title === course.name || b.areaName === course.areaName)) skip.add(course.district);
+  }
+  const pool = places.filter((p) => !skip.has(p.district)).flatMap((p) => todayCourses(courses, p, condition));
+  return pool.length > 0 ? pool[daysBetween('1970-01-01', dateIso) % pool.length] : null;
+}
+
+/**
+ * 오늘 화면의 큰 문구. 코스의 한 줄과 날씨 문구가 날마다, 코스마다 번갈아 나온다.
+ * "다른 코스"로 넘겨볼 때는 같은 문구가 이어지지 않게 코스의 한 줄만 보여준다.
+ */
+export function todayHeadline(course: Course, condition: WeatherCondition | null, dateIso: string, turn = 0): string {
+  const hook = course.hook ?? DEFAULT_HEADLINE;
+  if (!condition || turn > 0) return hook;
+  const order = daysBetween('1970-01-01', dateIso) + [...course.id].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+  if (order % 2 === 0) return hook;
+  const lines = WEATHER_HEADLINES[condition][course.setting];
+  return lines[Math.floor(order / 2) % lines.length];
 }
 
 /** 룰렛에서 뽑힌 동네의 코스. 목록에 없는 동네면 지도에서 직접 고르는 코스를 만든다. */
@@ -126,4 +174,9 @@ export function courseFromPlan(plan: DatePlan): Course {
     tip: plan.tip,
     stops: plan.stops,
   };
+}
+
+/** 다이어리에는 코스 번호가 없어서, 제목을 그대로 둔 기록만 이름으로 코스를 찾는다. */
+export function courseIdByName(name: string): string | undefined {
+  return ALL_COURSES.find((c) => c.name === name)?.id;
 }

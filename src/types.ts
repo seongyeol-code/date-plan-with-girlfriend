@@ -16,6 +16,8 @@ export interface CourseStop {
 export interface Course {
   id: string;
   name: string;
+  /** 오늘 화면 맨 위에 크게 나오는 한 줄. 이 코스가 나올 수 있는 어떤 날씨에도 어울려야 한다. */
+  hook?: string;
   regionGroup: RegionGroup;
   district: string; // 서울 ~구 또는 경기 ~시
   areaName: string;
