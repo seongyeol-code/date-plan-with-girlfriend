@@ -1,0 +1,161 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private couple account profile document that anchors user-owned subcollections.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "DiaryEntry": {
+      "title": "DiaryEntry",
+      "description": "A couple date memory recorded for a Seoul or Gyeonggi date course.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "visitedDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "regionGroup": {
+          "type": "string",
+          "enum": ["서울", "경기"]
+        },
+        "areaName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "weather": {
+          "type": "string",
+          "enum": ["sunny", "rainy", "cloudy", "cold", "hot"]
+        },
+        "setting": {
+          "type": "string",
+          "enum": ["indoor", "outdoor", "hybrid"]
+        },
+        "places": {
+          "type": "array",
+          "description": "Up to 8 visited restaurant/cafe/activity names"
+        },
+        "rating": {
+          "type": "integer",
+          "description": "Couple satisfaction rating from 1 to 5"
+        },
+        "memo": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "photoKey": {
+          "type": "string",
+          "enum": ["seongsu", "seochon", "hangang", "paju", "suwon"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "visitedDate",
+        "regionGroup",
+        "areaName",
+        "weather",
+        "setting",
+        "places",
+        "rating",
+        "memo",
+        "photoKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RouletteCandidate": {
+      "title": "RouletteCandidate",
+      "description": "A user-saved custom date course candidate for the roulette wheel.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "regionGroup": {
+          "type": "string",
+          "enum": ["서울", "경기"]
+        },
+        "setting": {
+          "type": "string",
+          "enum": ["indoor", "outdoor", "hybrid"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["맛집", "카페", "복합코스"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "label", "regionGroup", "setting", "category", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document owned exclusively by the authenticated user."
+    },
+    "/users/{userId}/diaryEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/DiaryEntry" },
+      "description": "Private couple diary entries recording visited Seoul and Gyeonggi date courses."
+    },
+    "/users/{userId}/rouletteItems/{itemId}": {
+      "schema": { "$ref": "#/entities/RouletteCandidate" },
+      "description": "Private custom date course candidates saved to the user's roulette pool."
+    }
+  }
+}

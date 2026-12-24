@@ -1,0 +1,8 @@
+{
+  "name": "오늘어디 — 서울·경기 커플 데이트 코스 & 다이어리",
+  "description": "서울과 경기 지역의 엄선된 맛집·카페 추천, 날씨별 실내/야외 AI 데이트 코스 제안, 랜덤 데이트 룰렛, 그리고 커플 다이어리 기록까지 한곳에서 즐기는 데이트 플래너입니다.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
