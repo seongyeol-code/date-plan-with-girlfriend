@@ -193,7 +193,10 @@ function PoolEditor({
 }) {
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
-  const known = ALL_COURSES.filter((c) => c.regionGroup === region);
+  // 동네마다 코스가 여럿이어도 룰렛에는 대표 코스 하나로 센다. 결과 화면도 이 코스를 보여준다.
+  const known = ALL_COURSES.filter(
+    (c, i, all) => c.regionGroup === region && all.findIndex((x) => x.district === c.district) === i,
+  );
   const labels = [...known.map((c) => c.district), ...pool.filter((l) => !known.some((c) => c.district === l))];
 
   function toggle(label: string) {

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ALL_COURSES, CURATED_COURSES, WEATHER_REGIONS, defaultDistricts } from '../data/courses';
 import { cleanCode, givenName, isInviteCode, makeInviteCode, showCode, withAnd } from './couple';
-import { courseForDistrict, courseFromAi, filterCourses, pickTodayCourse, planFromCourse } from './courses';
+import { courseForDistrict, courseFromAi, filterCourses, pickTodayCourse, planFromCourse, todayHeadline } from './courses';
+import { WEATHER_HEADLINES } from '../data/headlines';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
 import { splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
@@ -26,18 +27,49 @@ test('코스 데이터: 서울 10구와 경기 10시가 겹치지 않고, 모든
   }
 });
 
-test('오늘의 코스: 어떤 날씨여도 고른 지역에서 날씨에 맞는 코스가 나온다', () => {
-  const weathers: WeatherCondition[] = ['sunny', 'rainy', 'cloudy', 'cold', 'hot'];
-  for (const region of ['서울', '경기'] as const) {
-    for (const w of weathers) {
+const WEATHERS: WeatherCondition[] = ['sunny', 'rainy', 'cloudy', 'cold', 'hot'];
+
+test('오늘의 코스: 어느 구나 시를 골라도 바로 그 동네에서 날씨에 맞는 코스가 나온다', () => {
+  for (const place of WEATHER_REGIONS) {
+    for (const w of [...WEATHERS, null]) {
       for (let i = 0; i < 40; i += 1) {
-        const c = pickTodayCourse(ALL_COURSES, region, w, addDays('2026-12-24', i));
-        assert.equal(c.regionGroup, region);
-        assert.ok(c.bestWeather.includes(w), `${region} ${w} ${c.name}`);
+        const c = pickTodayCourse(ALL_COURSES, place, w, addDays('2026-12-24', i));
+        assert.equal(c.district, place.district);
+        assert.equal(c.regionGroup, place.group);
+        if (w) assert.ok(c.bestWeather.includes(w), `${place.district} ${w} ${c.name}`);
         if (w === 'rainy' || w === 'cold') assert.notEqual(c.setting, 'outdoor');
       }
     }
-    assert.ok(pickTodayCourse(ALL_COURSES, region, null, '2026-12-24'));
+  }
+});
+
+test('오늘의 문구: 코스와 날씨에 맞게 바뀌고, 두 줄 안에 들어간다', () => {
+  const fits = (line: string) => assert.ok(line.length > 0 && line.length <= 15, line);
+  for (const c of ALL_COURSES) {
+    assert.ok(c.hook, c.name);
+    fits(c.hook ?? '');
+  }
+  for (const bySetting of Object.values(WEATHER_HEADLINES)) for (const lines of Object.values(bySetting)) lines.forEach(fits);
+
+  const seoulCold = WEATHER_REGIONS.filter((r) => r.group === '서울').map((r) =>
+    todayHeadline(pickTodayCourse(ALL_COURSES, r, 'cold', '2026-12-24'), 'cold', '2026-12-24'),
+  );
+  assert.ok(new Set(seoulCold).size >= 6, seoulCold.join(', '));
+
+  for (const place of WEATHER_REGIONS) {
+    for (const w of WEATHERS) {
+      const week = [0, 1, 2, 3, 4, 5].map((i) => {
+        const date = addDays('2026-12-24', i);
+        const c = pickTodayCourse(ALL_COURSES, place, w, date);
+        const line = todayHeadline(c, w, date);
+        assert.ok(line === c.hook || WEATHER_HEADLINES[w][c.setting].includes(line));
+        assert.equal(todayHeadline(c, w, date), line);
+        return line;
+      });
+      assert.ok(new Set(week).size >= 2, `${place.district} ${w} ${week.join(', ')}`);
+    }
+    const course = pickTodayCourse(ALL_COURSES, place, null, '2026-12-24');
+    assert.equal(todayHeadline(course, null, '2026-12-24'), course.hook);
   }
 });
 

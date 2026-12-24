@@ -7,6 +7,8 @@ import type {
   SettingType,
   WeatherCondition,
 } from '../types';
+import { DEFAULT_HEADLINE, WEATHER_HEADLINES } from '../data/headlines';
+import { daysBetween } from './dates';
 
 export interface CourseFilter {
   region: RegionGroup | '';
@@ -31,18 +33,31 @@ export function filterCourses(courses: Course[], filter: CourseFilter, savedIds:
   });
 }
 
-/** 같은 날에는 같은 코스가 나오도록 날짜로 고른다. 날씨를 모르면 날씨 조건 없이 고른다. */
+/**
+ * 고른 구나 시의 코스 중에서 날씨에 맞는 것을 고른다. 맞는 코스가 없어도 다른 동네로 넘어가지 않는다.
+ * 같은 날에는 같은 코스가 나오도록 날짜로 고른다.
+ */
 export function pickTodayCourse(
   courses: Course[],
-  regionGroup: RegionGroup,
+  place: { group: RegionGroup; district: string },
   condition: WeatherCondition | null,
   dateIso: string,
 ): Course {
-  const inRegion = courses.filter((c) => c.regionGroup === regionGroup);
-  const matched = condition ? inRegion.filter((c) => c.bestWeather.includes(condition)) : inRegion;
-  const pool = matched.length > 0 ? matched : inRegion;
-  const seed = Number(dateIso.replaceAll('-', ''));
-  return pool[seed % pool.length];
+  const here = courses.filter((c) => c.regionGroup === place.group && c.district === place.district);
+  if (here.length === 0) return courseForDistrict(courses, place.group, place.district);
+  const matched = condition ? here.filter((c) => c.bestWeather.includes(condition)) : here;
+  const pool = matched.length > 0 ? matched : here;
+  return pool[daysBetween('1970-01-01', dateIso) % pool.length];
+}
+
+/** 오늘 화면의 큰 문구. 코스의 한 줄과 날씨 문구가 날마다, 코스마다 번갈아 나온다. */
+export function todayHeadline(course: Course, condition: WeatherCondition | null, dateIso: string): string {
+  const hook = course.hook ?? DEFAULT_HEADLINE;
+  if (!condition) return hook;
+  const turn = daysBetween('1970-01-01', dateIso) + [...course.id].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+  if (turn % 2 === 0) return hook;
+  const lines = WEATHER_HEADLINES[condition][course.setting];
+  return lines[Math.floor(turn / 2) % lines.length];
 }
 
 /** 룰렛에서 뽑힌 동네의 코스. 목록에 없는 동네면 지도에서 직접 고르는 코스를 만든다. */
