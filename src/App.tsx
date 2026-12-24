@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { Heart, MapPin, Sun, X } from 'lucide-react';
+import { Heart, MapPin, Sun, WifiOff, X } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import { AiView } from './components/AiView';
 import { ConnectView } from './components/ConnectView';
@@ -8,6 +8,7 @@ import { CourseDetail } from './components/CourseDetail';
 import { CoursesView, NO_FILTER } from './components/CoursesView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PartnerEntryView } from './components/PartnerEntryView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { RecordView } from './components/RecordView';
 import { RouletteView } from './components/RouletteView';
 import { TodayView } from './components/TodayView';
@@ -16,6 +17,7 @@ import { button } from './components/ui';
 import { ALL_COURSES, WEATHER_REGIONS } from './data/courses';
 import { useCouple } from './hooks/useCouple';
 import { useCoupleData } from './hooks/useCoupleData';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useRoute, type Tab } from './hooks/useRoute';
 import { useWeather } from './hooks/useWeather';
 import { byNewest, makeId } from './services/diaryService';
@@ -75,6 +77,7 @@ function useToday(): string {
 function AppShell() {
   const { route, go, back } = useRoute();
   const today = useToday();
+  const isOnline = useOnlineStatus();
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -306,21 +309,24 @@ function AppShell() {
           <button type="button" onClick={() => go({ view: 'today' })} className="font-title text-2xl min-h-11">
             두빈전용앱
           </button>
-          <nav aria-label="주요 메뉴" className="flex gap-2">
-            {TABS.map((tab) => (
-              <button
-                key={tab.view}
-                type="button"
-                aria-current={route.view === tab.view ? 'page' : undefined}
-                onClick={() => go({ view: tab.view })}
-                className={`min-h-11 px-4 rounded-full text-base font-semibold ${
-                  route.view === tab.view ? 'bg-blush text-rosewood' : 'text-mocha hover:text-ink'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </nav>
+          <div className="flex items-center gap-2">
+            <nav aria-label="주요 메뉴" className="flex gap-2">
+              {TABS.map((tab) => (
+                <button
+                  key={tab.view}
+                  type="button"
+                  aria-current={route.view === tab.view ? 'page' : undefined}
+                  onClick={() => go({ view: tab.view })}
+                  className={`min-h-11 px-4 rounded-full text-base font-semibold ${
+                    route.view === tab.view ? 'bg-blush text-rosewood' : 'text-mocha hover:text-ink'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+            <PWAInstallButton variant="header" />
+          </div>
         </div>
       </header>
 
@@ -329,6 +335,12 @@ function AppShell() {
           isTab ? 'pb-[calc(100px+env(safe-area-inset-bottom))]' : 'pb-6'
         }`}
       >
+        {!isOnline && (
+          <div role="status" className="flex items-center gap-2.5 mb-4 px-4 py-3 rounded-2xl bg-blush text-[15px] leading-[22px] text-rosewood">
+            <WifiOff aria-hidden="true" className="size-4 shrink-0" />
+            <span>오프라인 상태예요. 저장해 둔 코스와 기록은 계속 볼 수 있어요.</span>
+          </div>
+        )}
         {notices.map((notice) => (
           <div key={notice.text} role="status" className="flex items-center gap-2 mb-4 pl-4 pr-1 py-1.5 rounded-2xl bg-blush">
             <p className="flex-1 py-1.5 text-[15px] leading-[22px] text-rosewood">{notice.text}</p>

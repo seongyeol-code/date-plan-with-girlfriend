@@ -6,6 +6,7 @@ import type { DatePlan, DiaryEntry } from '../types';
 import { ddayLabel, daysTogether, isIsoDate, planDateLabel, shortDate, upcomingAnniversaries } from '../utils/dates';
 import { withAnd } from '../utils/couple';
 import { EntryPhoto, type LoadPhoto } from './EntryPhoto';
+import { PWAInstallButton } from './PWAInstallButton';
 import { button, CoursePhoto, Mascot, Sheet } from './ui';
 
 interface Props {
@@ -193,6 +194,8 @@ export function UsView(props: Props) {
           </p>
         )}
       </section>
+
+      <PWAInstallButton variant="card" />
 
       <Sheet open={editingMet} title="처음 만난 날" onClose={() => setEditingMet(false)}>
         <label className="flex flex-col gap-2 text-base">
