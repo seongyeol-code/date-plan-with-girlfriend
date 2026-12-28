@@ -458,6 +458,74 @@
         "createdAt",
         "expiresAt"
       ]
+    },
+    "EntryLike": {
+      "title": "EntryLike",
+      "description": "One like by one member on a diary entry. The document id is entryId_authorId.",
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "description": "Diary entry this belongs to.",
+          "maxLength": 128
+        },
+        "entryOwnerId": {
+          "type": "string",
+          "description": "Auth uid of the entry's owner."
+        },
+        "authorId": {
+          "type": "string",
+          "description": "Auth uid of the member who left it."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server time of creation.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "entryId",
+        "entryOwnerId",
+        "authorId",
+        "createdAt"
+      ]
+    },
+    "EntryComment": {
+      "title": "EntryComment",
+      "description": "A comment on a diary entry. Comments are never edited, only removed.",
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "description": "Diary entry this belongs to.",
+          "maxLength": 128
+        },
+        "entryOwnerId": {
+          "type": "string",
+          "description": "Auth uid of the entry's owner."
+        },
+        "authorId": {
+          "type": "string",
+          "description": "Auth uid of the member who left it."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server time of creation.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "entryId",
+        "entryOwnerId",
+        "authorId",
+        "text",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -514,6 +582,18 @@
         "$ref": "#/entities/Invite"
       },
       "description": "Any verified account can look up one exact code. Codes cannot be listed."
+    },
+    "/couples/{coupleId}/likes/{likeId}": {
+      "schema": {
+        "$ref": "#/entities/EntryLike"
+      },
+      "description": "Likes on either member's diary entries. Readable while the couple is active."
+    },
+    "/couples/{coupleId}/comments/{commentId}": {
+      "schema": {
+        "$ref": "#/entities/EntryComment"
+      },
+      "description": "Comments on either member's diary entries. Readable while the couple is active."
     }
   }
 }

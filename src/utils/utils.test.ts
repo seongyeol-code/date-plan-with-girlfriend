@@ -11,6 +11,7 @@ import { splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
 import { pathOf, stackFor, type Route } from '../hooks/useRoute';
 import { addPlan, emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
+import { agoLabel, groupByEntry, hasNews, parseSeen } from './reactions';
 import { spinTo, winningIndex } from './wheel';
 import type { DiaryDraft, WeatherCondition } from '../types';
 
@@ -290,13 +291,13 @@ test('뒤로 가기: 화면을 아무리 옮겨도 오늘까지 두 번 안에 �
 
   const all: Route[] = [
     { view: 'today' }, { view: 'courses' }, { view: 'us' }, { view: 'roulette' }, { view: 'ai' },
-    course('a'), { view: 'plan', id: 'p' }, { view: 'record', id: 'new' }, { view: 'entry', id: 'e' }, { view: 'connect', id: 'start' },
+    course('a'), { view: 'plan', id: 'p' }, { view: 'record', id: 'new' }, { view: 'entry', id: 'e' }, { view: 'edit', id: 'e' }, { view: 'connect', id: 'start' },
   ];
   let stack = ['#/today'];
   for (let i = 0; i < 500; i += 1) {
     const next = all[(i * 7 + (i >> 3)) % all.length];
     stack = stackFor(stack, next);
-    assert.ok(stack.length <= 3, stack.join(' '));
+    assert.ok(stack.length <= (next.view === 'edit' ? 4 : 3), stack.join(' '));
     assert.equal(stack.at(-1), pathOf(next));
     assert.equal(stack[0], '#/today');
   }
@@ -307,4 +308,53 @@ test('뒤로 가기: 초대 링크로 바로 열었어도 다른 화면으로 �
   assert.deepEqual(stackFor(opened, { view: 'us' }), ['#/today', '#/us']);
   assert.deepEqual(stackFor(opened, { view: 'today' }), ['#/today']);
   assert.deepEqual(stackFor(opened, { view: 'entry', id: 'e' }), ['#/entry/e']);
+});
+
+test('뒤로 가기: 기록을 고치다가 뒤로 가면 보던 기록으로, 저장해도 한 칸만 남는다', () => {
+  const entry: Route = { view: 'entry', id: 'e' };
+  const reading = stackFor(['#/today', '#/us'], entry);
+  const editing = stackFor(reading, { view: 'edit', id: 'e' });
+  assert.deepEqual(editing, ['#/today', '#/us', '#/entry/e', '#/edit/e']);
+  assert.deepEqual(stackFor(editing, entry), reading);
+  assert.deepEqual(stackFor(editing, { view: 'us' }), ['#/today', '#/us']);
+  assert.deepEqual(stackFor(['#/edit/e'], entry), ['#/entry/e']);
+});
+
+test('좋아요와 댓글을 기록별로 모으고, 상대가 남긴 것만 새 소식으로 친다', () => {
+  const by = groupByEntry(
+    [{ entryId: 'a', authorId: 'me', createdAtMs: 900 }, { entryId: 'b', authorId: 'du', createdAtMs: 50 }],
+    [
+      { id: 'c2', entryId: 'a', authorId: 'du', text: '둘', createdAtMs: 200, sending: false },
+      { id: 'c1', entryId: 'a', authorId: 'me', text: '하나', createdAtMs: 100, sending: false },
+    ],
+    'me',
+  );
+  const a = by.get('a');
+  const b = by.get('b');
+  assert.ok(a && b && by.size === 2);
+  assert.deepEqual(a.comments.map((c) => c.id), ['c1', 'c2']);
+  assert.equal(a.newsAtMs, 200);
+  const seen = { since: 100, entries: {} };
+  assert.equal(hasNews(a, 'a', seen), true);
+  assert.equal(hasNews(a, 'a', { since: 100, entries: { a: 200 } }), false);
+  assert.equal(hasNews(b, 'b', seen), false);
+});
+
+test('새 소식을 본 기록이 깨졌거나 없으면 지난 일주일 치부터 알린다', () => {
+  const now = 10 * 86_400_000;
+  for (const raw of [null, '', '{', '1', '{"since":"x","entries":{}}', '{"since":1}']) {
+    assert.deepEqual(parseSeen(raw, now), { since: 3 * 86_400_000, entries: {} });
+  }
+  assert.deepEqual(parseSeen('{"since":5,"entries":{"a":7}}', now), { since: 5, entries: { a: 7 } });
+});
+
+test('댓글을 쓴 때를 짧게 보여준다', () => {
+  const now = new Date(2026, 11, 28, 16, 0).getTime();
+  const min = 60_000;
+  assert.equal(agoLabel(now + 5 * min, now), '방금');
+  assert.equal(agoLabel(now - 59_000, now), '방금');
+  assert.equal(agoLabel(now - 5 * min, now), '5분 전');
+  assert.equal(agoLabel(now - 23 * 60 * min, now), '23시간 전');
+  assert.equal(agoLabel(now - 25 * 60 * min, now), '12월 27일');
+  assert.equal(agoLabel(new Date(2025, 11, 31).getTime(), now), '2025년 12월 31일');
 });

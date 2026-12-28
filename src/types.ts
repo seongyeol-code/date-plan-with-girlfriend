@@ -69,6 +69,20 @@ export interface DiaryEntry {
   updatedAtMs: number;
 }
 
+/** 다이어리 기록에 남긴 좋아요. 한 사람이 기록마다 하나씩 남긴다. */
+export interface EntryLike {
+  entryId: string;
+  authorId: string;
+  createdAtMs: number;
+}
+
+export interface EntryComment extends EntryLike {
+  id: string;
+  text: string;
+  /** 아직 서버에 저장되지 않음 */
+  sending: boolean;
+}
+
 export type DiaryDraft = Omit<DiaryEntry, 'id' | 'ownerId' | 'createdAtMs' | 'updatedAtMs'>;
 
 /** 가기로 정한 데이트 */

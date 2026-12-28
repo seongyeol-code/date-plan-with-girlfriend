@@ -6,8 +6,8 @@ import { AiView } from './components/AiView';
 import { ConnectView } from './components/ConnectView';
 import { CourseDetail } from './components/CourseDetail';
 import { CoursesView, NO_FILTER } from './components/CoursesView';
+import { EntryView } from './components/EntryView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { PartnerEntryView } from './components/PartnerEntryView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RecordView } from './components/RecordView';
 import { RouletteView } from './components/RouletteView';
@@ -18,6 +18,7 @@ import { ALL_COURSES, WEATHER_REGIONS } from './data/courses';
 import { useCouple } from './hooks/useCouple';
 import { useCoupleData } from './hooks/useCoupleData';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useReactions } from './hooks/useReactions';
 import { useRoute, type Tab } from './hooks/useRoute';
 import { useWeather } from './hooks/useWeather';
 import { byNewest, makeId } from './services/diaryService';
@@ -94,6 +95,7 @@ function AppShell() {
   const data = useCoupleData(user, authReady);
   const { planner, updatePlanner } = data;
   const couple = useCouple({ user, authReady, ready: !data.loading, planner, updatePlanner });
+  const reactions = useReactions({ uid: user?.uid ?? null, coupleStatus: couple.status, coupleId: couple.couple?.id ?? null });
   const allEntries = useMemo(
     () => [...data.entries, ...couple.partnerEntries].sort(byNewest),
     [data.entries, couple.partnerEntries],
@@ -175,6 +177,8 @@ function AppShell() {
             onAuth={handleAuth}
             loadPhoto={data.loadPhoto}
             photoVersion={data.photoVersion}
+            reactionsOf={reactions.of}
+            isNew={reactions.isNew}
             go={go}
           />
         );
@@ -251,25 +255,35 @@ function AppShell() {
           />
         );
       }
-      case 'record':
       case 'entry': {
-        const entry = route.view === 'entry' ? data.entries.find((e) => e.id === route.id) : undefined;
+        const entry = allEntries.find((e) => e.id === route.id);
+        if (!entry) return <Missing loading={data.loading} onBack={() => go({ view: 'us' })} />;
+        const mine = data.entries.includes(entry);
+        return (
+          <EntryView
+            key={entry.id}
+            entry={entry}
+            onEdit={mine ? () => go({ view: 'edit', id: entry.id }) : null}
+            uid={user?.uid ?? null}
+            partnerName={couple.partnerName}
+            status={reactions.status}
+            reactions={reactions.of(entry.id)}
+            onSeen={reactions.markSeen}
+            onLike={() => reactions.toggleLike(entry)}
+            onComment={(text) => reactions.addComment(entry, text)}
+            onDeleteComment={reactions.removeComment}
+            onConnect={() => go({ view: 'connect', id: 'start' })}
+            loadPhoto={data.loadPhoto}
+            photoVersion={data.photoVersion}
+            onBack={() => back({ view: 'us' })}
+          />
+        );
+      }
+      case 'record':
+      case 'edit': {
+        const entry = route.view === 'edit' ? data.entries.find((e) => e.id === route.id) : undefined;
         const plan = route.view === 'record' ? couple.plans.find((p) => p.id === route.id) : undefined;
-        if (route.view === 'entry' && !entry) {
-          const theirs = couple.partnerEntries.find((e) => e.id === route.id);
-          if (theirs) {
-            return (
-              <PartnerEntryView
-                entry={theirs}
-                partnerName={couple.partnerName}
-                loadPhoto={data.loadPhoto}
-                photoVersion={data.photoVersion}
-                onBack={() => back({ view: 'us' })}
-              />
-            );
-          }
-          return <Missing loading={data.loading} onBack={() => go({ view: 'us' })} />;
-        }
+        if (route.view === 'edit' && !entry) return <Missing loading={data.loading} onBack={() => go({ view: 'us' })} />;
         return (
           <RecordView
             key={`${route.view}-${route.id}-${data.loading}`}
@@ -282,19 +296,23 @@ function AppShell() {
               await data.saveEntry(draft, entry?.id ?? null, photo);
               // 기록을 남긴 일정은 예정 목록에서 뺀다.
               if (plan) couple.removePlan(plan.id);
-              go({ view: 'us' });
+              go(entry ? { view: 'entry', id: entry.id } : { view: 'us' });
             }}
             onDelete={async () => {
-              if (entry) await data.deleteEntry(entry.id);
+              if (entry) {
+                await data.deleteEntry(entry.id);
+                void reactions.clear(entry.id);
+              }
               go({ view: 'us' });
             }}
-            onBack={() => back({ view: 'us' })}
+            onBack={() => back(entry ? { view: 'entry', id: entry.id } : { view: 'us' })}
           />
         );
       }
     }
   }
 
+  const usHasNews = allEntries.some((e) => reactions.isNew(e.id));
   const isTab = TABS.some((t) => t.view === route.view);
   const notices = [
     authNotice && { text: authNotice, close: () => setAuthNotice(null) },
@@ -322,6 +340,7 @@ function AppShell() {
                   }`}
                 >
                   {tab.label}
+                  {tab.view === 'us' && usHasNews && <NewsDot className="inline-block ml-1.5 align-middle" />}
                 </button>
               ))}
             </nav>
@@ -367,7 +386,10 @@ function AppShell() {
                     on ? 'text-rose font-semibold' : 'text-mocha font-medium'
                   }`}
                 >
-                  <Icon aria-hidden="true" className="size-6" strokeWidth={on ? 2.1 : 1.8} />
+                  <span className="relative">
+                    <Icon aria-hidden="true" className="size-6" strokeWidth={on ? 2.1 : 1.8} />
+                    {view === 'us' && usHasNews && <NewsDot className="absolute -right-1.5 -top-0.5" />}
+                  </span>
                   {label}
                 </button>
               );
@@ -376,6 +398,14 @@ function AppShell() {
         </nav>
       )}
     </div>
+  );
+}
+
+function NewsDot({ className }: { className: string }) {
+  return (
+    <span className={`size-2.5 rounded-full bg-rose ${className}`}>
+      <span className="sr-only">새 소식</span>
+    </span>
   );
 }
 

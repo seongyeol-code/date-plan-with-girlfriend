@@ -129,6 +129,35 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    // 좋아요와 댓글은 두 사람이 쓴, 실제로 남아 있는 기록에만 달 수 있다.
+    function isOnSharedEntry(coupleId, data) {
+      return isValidId(data.entryId)
+        && data.entryOwnerId in coupleDoc(coupleId).members
+        && exists(/databases/$(database)/documents/users/$(data.entryOwnerId)/diaryEntries/$(data.entryId));
+    }
+
+    function isValidLike(data) {
+      return data.keys().hasAll(['entryId', 'entryOwnerId', 'authorId', 'createdAt'])
+        && data.keys().hasOnly(['entryId', 'entryOwnerId', 'authorId', 'createdAt'])
+        && data.authorId == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['entryId', 'entryOwnerId', 'authorId', 'text', 'createdAt'])
+        && data.keys().hasOnly(['entryId', 'entryOwnerId', 'authorId', 'text', 'createdAt'])
+        && data.authorId == request.auth.uid
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 300
+        && data.createdAt == request.time;
+    }
+
+    // 쓴 사람이 지울 수 있고, 기록을 지울 때 함께 치우도록 기록 주인도 지울 수 있다.
+    function canRemoveReaction() {
+      return existing().authorId == request.auth.uid || existing().entryOwnerId == request.auth.uid;
+    }
+
     // Entity Validation Blueprints (synchronized verbatim with firebase-blueprint.json)
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
@@ -414,6 +443,28 @@ service cloud.firestore {
           && isValidSharedPlan(incoming())
           && incoming().createdBy == existing().createdBy;
         allow delete: if isActiveMember(coupleId);
+      }
+
+      // Collection 10: /couples/{coupleId}/likes/{entryId_uid} (기록에 남긴 좋아요)
+      match /likes/{likeId} {
+        allow get, list: if isActiveMember(coupleId);
+        allow create: if isActiveMember(coupleId)
+          && isValidLike(incoming())
+          && likeId == incoming().entryId + '_' + request.auth.uid
+          && isOnSharedEntry(coupleId, incoming());
+        allow update: if false;
+        allow delete: if isActiveMember(coupleId) && canRemoveReaction();
+      }
+
+      // Collection 11: /couples/{coupleId}/comments/{commentId} (기록에 남긴 댓글)
+      match /comments/{commentId} {
+        allow get, list: if isActiveMember(coupleId);
+        allow create: if isActiveMember(coupleId)
+          && isValidId(commentId)
+          && isValidComment(incoming())
+          && isOnSharedEntry(coupleId, incoming());
+        allow update: if false;
+        allow delete: if isActiveMember(coupleId) && canRemoveReaction();
       }
     }
 

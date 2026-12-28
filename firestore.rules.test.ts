@@ -259,6 +259,85 @@ test('끊으면 두 사람 모두 상대 기록을 바로 못 읽고, 일정만 
   }
 });
 
+const like = (uid: string, owner: string, more: Doc = {}): Doc => ({
+  entryId: 'd1', entryOwnerId: owner, authorId: uid, createdAt: SERVER_TIME, ...more,
+});
+const comment = (uid: string, owner: string, more: Doc = {}): Doc => ({ ...like(uid, owner), text: '또 가자', ...more });
+
+test('좋아요와 댓글: 이어진 두 사람만 서로의 기록에 남기고 읽는다', () => {
+  connect();
+  allow(() => set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me')));
+  allow(() => set(me, 'couples/c1/likes/d1_me', like('me', 'me')));
+  allow(() => set(partner, 'couples/c1/comments/m1', comment('partner', 'me')));
+  allow(() => set(me, 'couples/c1/comments/m2', comment('me', 'partner', { text: '가'.repeat(300) })));
+  for (const name of ['likes', 'comments']) {
+    allow(() => db.list(me, `couples/c1/${name}`));
+    allow(() => db.list(partner, `couples/c1/${name}`));
+    for (const other of [null, stranger]) deny(() => db.list(other, `couples/c1/${name}`));
+  }
+  deny(() => db.get(stranger, 'couples/c1/comments/m1'));
+  deny(() => set(stranger, 'couples/c1/comments/m3', comment('stranger', 'me')));
+  deny(() => set(stranger, 'couples/c1/likes/d1_stranger', like('stranger', 'me')));
+  deny(() => set(user('partner', false), 'couples/c1/comments/m3', comment('partner', 'me')));
+});
+
+test('좋아요와 댓글: 상대 이름으로 남기거나, 형식이 틀리거나, 없는 기록에는 달 수 없다', () => {
+  connect();
+  deny(() => set(partner, 'couples/c1/likes/d1_me', like('me', 'me')));
+  deny(() => set(partner, 'couples/c1/likes/d1_me', like('partner', 'me')));
+  deny(() => set(partner, 'couples/c1/likes/d1_partner', like('me', 'me')));
+  deny(() => set(partner, 'couples/c1/likes/anything', like('partner', 'me')));
+  deny(() => set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me', { extra: 1 })));
+  deny(() => set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me', { createdAt: timestamp(0) })));
+  deny(() => set(partner, 'couples/c1/likes/d9_partner', like('partner', 'me', { entryId: 'd9' })));
+  deny(() => set(partner, 'couples/c1/comments/m1', comment('me', 'me')));
+  deny(() => set(partner, 'couples/c1/comments/m1', comment('partner', 'stranger')));
+  for (const more of [
+    { text: '' }, { text: '가'.repeat(301) }, { text: 1 }, { extra: 1 }, { createdAt: timestamp(0) }, { entryId: 'd9' }, { entryId: '../d1' }, { entryOwnerId: 5 },
+  ] as Doc[]) {
+    deny(() => set(partner, 'couples/c1/comments/m1', comment('partner', 'me', more)));
+  }
+  deny(() => set(partner, 'couples/c1/comments/나쁜이름', comment('partner', 'me')));
+});
+
+test('좋아요와 댓글: 고칠 수 없고, 쓴 사람과 기록 주인만 지운다', () => {
+  connect();
+  const write = () => {
+    set(partner, 'couples/c1/comments/m1', comment('partner', 'me'));
+    set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me'));
+  };
+  write();
+  for (const who of [me, partner]) {
+    deny(() => update(who, 'couples/c1/comments/m1', { text: '바꿔치기' }));
+    deny(() => update(who, 'couples/c1/likes/d1_partner', { createdAt: SERVER_TIME }));
+  }
+  for (const path of ['couples/c1/comments/m1', 'couples/c1/likes/d1_partner']) deny(() => remove(stranger, path));
+  allow(() => remove(partner, 'couples/c1/comments/m1'));
+  allow(() => remove(partner, 'couples/c1/likes/d1_partner'));
+  write();
+  remove(me, 'users/me/diaryEntries/d1'); // 기록을 지운 뒤에도 딸린 것을 치울 수 있다.
+  allow(() => remove(me, 'couples/c1/comments/m1'));
+  allow(() => remove(me, 'couples/c1/likes/d1_partner'));
+  set(me, 'couples/c1/comments/m2', comment('me', 'me', { entryId: 'd1', entryOwnerId: 'partner' }));
+  allow(() => remove(partner, 'couples/c1/comments/m2'));
+  set(me, 'users/me/diaryEntries/d1', diary('me'));
+  set(me, 'couples/c1/comments/m3', comment('me', 'me'));
+  deny(() => remove(partner, 'couples/c1/comments/m3'));
+});
+
+test('끊으면 좋아요와 댓글을 읽거나 남길 수 없다', () => {
+  connect();
+  set(partner, 'couples/c1/comments/m1', comment('partner', 'me'));
+  update(me, 'couples/c1', { status: 'ended', updatedAt: SERVER_TIME });
+  for (const who of [me, partner]) {
+    deny(() => db.list(who, 'couples/c1/comments'));
+    deny(() => db.list(who, 'couples/c1/likes'));
+    deny(() => db.get(who, 'couples/c1/comments/m1'));
+    deny(() => set(who, 'couples/c1/comments/m2', comment(who.uid, who.uid)));
+    deny(() => remove(who, 'couples/c1/comments/m1'));
+  }
+});
+
 test('상대가 다른 연결로 옮겨 가면 예전 연결로는 읽을 수 없다', () => {
   connect();
   db.commit(me, invitation('me', { code: 'WXYZ6789', id: 'c2' }));

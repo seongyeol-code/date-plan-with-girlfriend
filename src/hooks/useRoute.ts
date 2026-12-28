@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 export type Tab = 'today' | 'courses' | 'us';
 export type Route =
   | { view: Tab | 'roulette' | 'ai' }
-  | { view: 'course' | 'plan' | 'record' | 'entry' | 'connect'; id: string };
+  | { view: 'course' | 'plan' | 'record' | 'entry' | 'edit' | 'connect'; id: string };
 
 function parse(hash: string): Route {
   const [view = '', rawId = ''] = hash.replace(/^#\/?/, '').split('/');
@@ -22,6 +22,7 @@ function parse(hash: string): Route {
     case 'course':
     case 'plan':
     case 'entry':
+    case 'edit':
       return id ? { view, id } : { view: 'today' };
     case 'connect':
       return { view, id: id || 'start' };
@@ -43,16 +44,17 @@ const BRANCHES: Route['view'][] = ['courses', 'us', 'roulette', 'ai'];
 /**
  * 다음 화면으로 갔을 때 남아 있어야 할 뒤로 가기 순서. 마지막이 지금 화면이다.
  * 탭을 아무리 옮겨도 [오늘, 탭, 상세]보다 깊어지지 않아서 뒤로 가기 두세 번이면 앱 밖으로 나간다.
+ * 기록 고치기만 보던 기록 위에 한 칸 더 놓여서, 뒤로 가면 그 기록으로 돌아간다.
  */
 export function stackFor(stack: string[], next: Route): string[] {
   const path = pathOf(next);
   if (path === HOME) return [HOME];
   if (BRANCHES.includes(next.view)) return [HOME, path];
+  if (next.view === 'edit') return [...stackFor(stack, { view: 'entry', id: next.id }), path];
   const at = stack.indexOf(path);
   if (at >= 0) return stack.slice(0, at + 1);
-  const top = stack.at(-1);
-  const onDetail = top !== undefined && top !== HOME && !BRANCHES.includes(parse(top).view);
-  return [...(onDetail ? stack.slice(0, -1) : stack), path];
+  // 상세 위에 다른 상세를 쌓지 않고 바꿔 놓는다.
+  return [...stack.filter((p) => p === HOME || BRANCHES.includes(parse(p).view)), path];
 }
 
 /** 브라우저 기록 한 칸마다 거기까지의 순서를 적어 두면, 새로 고침이나 앞으로 가기 뒤에도 이어진다. */
