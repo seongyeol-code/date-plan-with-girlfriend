@@ -100,12 +100,10 @@ function readPlans(docs: { id: string; data: () => unknown }[]): DatePlan[] {
   return docs.flatMap((d) => toPlan({ ...(d.data() as object), id: d.id }) ?? []);
 }
 
-/** sure가 false면 인터넷이 끊겨 서버의 답을 받지 못한 빈 목록이다. */
-export function watchPlans(coupleId: string, onChange: (plans: DatePlan[], sure: boolean) => void, onError: () => void) {
+export function watchPlans(coupleId: string, onChange: (plans: DatePlan[]) => void, onError: () => void) {
   return onSnapshot(
     collection(db, 'couples', coupleId, 'plans'),
-    { includeMetadataChanges: true },
-    (snap) => onChange(readPlans(snap.docs), !snap.metadata.fromCache),
+    (snap) => onChange(readPlans(snap.docs)),
     (error) => {
       logFirestoreError(error, 'list', `couples/${coupleId}/plans`);
       onError();

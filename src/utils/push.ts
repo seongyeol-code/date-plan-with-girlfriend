@@ -165,30 +165,3 @@ export function weatherLine(day: HourlyForecast | null): string {
   if (high >= 5) return `${t}니까 예쁘고 따뜻하게 입두🧥`;
   return `${t}니까 따뜻하게 입으삼`;
 }
-
-/** 시간 맞춰 보내는 알림에 필요한 만큼만 추린 일정 */
-export interface PushSchedule {
-  plans: { id: string; date: string }[];
-  firstMetDate: string;
-  /** 최근에 기록을 남긴 날짜 */
-  recorded: string[];
-}
-
-const PLAN_ID = /^[\w-]{1,128}$/;
-
-export function toSchedule(raw: unknown, today: string): PushSchedule {
-  const v = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const from = addDays(today, -2);
-  const plans = (Array.isArray(v.plans) ? v.plans : []).flatMap((p) => {
-    const { id, date } = (p ?? {}) as Record<string, unknown>;
-    return typeof id === 'string' && PLAN_ID.test(id) && typeof date === 'string' && isIsoDate(date) && date >= from ? [{ id, date }] : [];
-  });
-  const recorded = (Array.isArray(v.recorded) ? v.recorded : []).filter(
-    (d): d is string => typeof d === 'string' && isIsoDate(d) && d >= from,
-  );
-  return {
-    plans: plans.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)).slice(0, 40),
-    firstMetDate: typeof v.firstMetDate === 'string' && isIsoDate(v.firstMetDate) ? v.firstMetDate : '',
-    recorded: [...new Set(recorded)].sort().slice(0, 40),
-  };
-}

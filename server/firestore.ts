@@ -1,7 +1,7 @@
 /**
  * Firestore REST API를 부르는 작은 도구.
  * 사용자가 보낸 로그인 토큰을 그대로 넘기므로, 무엇을 읽고 쓸 수 있는지는 firestore.rules가 정한다.
- * 로그인한 사람이 없는 예약 실행만, 규칙으로 읽지 못했을 때 이 서버(Cloud Run)에 주어진 계정으로 한 번 더 해본다.
+ * 로그인한 사람이 없는 예약 실행만 토큰 자리에 null을 넣는다. 그때는 이 서버(Cloud Run)에 주어진 계정으로 읽는다.
  */
 export type Plain = null | boolean | number | string | Plain[] | { [key: string]: Plain };
 export type Fields = { [key: string]: Plain };
@@ -81,17 +81,13 @@ export function firestore(projectId: string, databaseId: string, fetcher: typeof
   }
 
   async function call(url: string, token: string | null, init: RequestInit = {}): Promise<Response> {
-    const send = (bearer: string | null) =>
-      fetcher(url, {
-        ...init,
-        headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
-        signal: AbortSignal.timeout(8_000),
-      });
-    let response = await send(token);
-    if (!token && (response.status === 401 || response.status === 403)) {
-      const own = await serverToken();
-      if (own) response = await send(own);
-    }
+    const bearer = token ?? (await serverToken());
+    if (!bearer) throw new FirestoreError(403, 'no server account');
+    const response = await fetcher(url, {
+      ...init,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
+      signal: AbortSignal.timeout(8_000),
+    });
     if (response.ok || response.status === 404) return response;
     const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
     throw new FirestoreError(response.status, body?.error?.message);
@@ -103,17 +99,19 @@ export function firestore(projectId: string, databaseId: string, fetcher: typeof
       return response.status === 404 ? null : read((await response.json()) as RawDoc).data;
     },
 
-    async list(path: string, token: string | null): Promise<StoredDoc[]> {
-      const found: StoredDoc[] = [];
-      let page = '';
-      do {
-        const response = await call(`${at(path)}?pageSize=300${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`, token);
-        if (response.status === 404) return found;
-        const body = (await response.json()) as { documents?: RawDoc[]; nextPageToken?: string };
-        found.push(...(body.documents ?? []).map(read));
-        page = body.nextPageToken ?? '';
-      } while (page);
-      return found;
+    /** 앱 화면이 쓰는 것과 같은 조회. where는 [항목, 값]이 같은 것만 고른다. */
+    async list(path: string, token: string | null, where?: [string, Plain], limit = 300): Promise<StoredDoc[]> {
+      const parts = path.split('/');
+      const collectionId = parts.pop();
+      const parent = [root, ...parts.map(encodeURIComponent)].join('/');
+      const filter = where && { where: { fieldFilter: { field: { fieldPath: where[0] }, op: 'EQUAL', value: encode(where[1]) } } };
+      const response = await call(`${base}/${parent}:runQuery`, token, {
+        method: 'POST',
+        body: JSON.stringify({ structuredQuery: { from: [{ collectionId }], ...filter, limit } }),
+      });
+      if (!response.ok) throw new FirestoreError(response.status);
+      const rows = (await response.json()) as { document?: RawDoc }[];
+      return rows.flatMap(({ document }) => (document ? [read(document)] : []));
     },
 
     /** 문서를 통째로 바꾸고 updatedAt에 서버 시각을 적는다. */

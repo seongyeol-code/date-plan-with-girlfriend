@@ -406,48 +406,39 @@ test('이름 바꾸기: 이어져 있을 때 자기 이름만 바꾼다', () => 
   deny(rename(me, { 'names.me': '덩덩' }));
 });
 
-test('휴대폰 알림: 서버만 아는 주소에서만 읽고, 이어진 사람만 자기 기기를 넣는다', () => {
+test('휴대폰 알림: 이어진 두 사람만 읽고, 자기 이름으로만 휴대폰을 넣는다', () => {
   connect();
-  const room = `pushRooms/${'a1'.repeat(32)}`;
+  const at = 'couples/c1/pushDevices';
   const prefs = { comments: true, reactions: true, entries: true, plans: true, eve: true, after: true, anniversary: true, showText: false };
   const device = (uid: string, more: Doc = {}): Doc => ({
-    ownerId: uid, coupleId: 'c1', endpoint: 'https://fcm.googleapis.com/x', p256dh: 'k', auth: 'a', prefs, region: 'seongnam', updatedAt: SERVER_TIME, ...more,
+    ownerId: uid, endpoint: 'https://fcm.googleapis.com/x', p256dh: 'k', auth: 'a', prefs, region: 'seongnam', updatedAt: SERVER_TIME, ...more,
   });
-  const schedule = (more: Doc = {}): Doc => ({ plans: [{ id: 'p', date: '2027-01-02' }], firstMetDate: '', recorded: [], updatedAt: SERVER_TIME, ...more });
-  allow(() => set(me, `${room}/devices/x1`, device('me')));
-  allow(() => set(partner, `${room}/devices/x2`, device('partner')));
-  allow(() => set(partner, `${room}/devices/x1`, device('partner'))); // 같은 휴대폰에서 계정을 바꾼 경우
-  for (const who of [null, stranger, user('me', false)]) deny(() => set(who, `${room}/devices/x3`, device(who?.uid ?? 'me')));
-  deny(() => set(me, `${room}/devices/x3`, device('partner')));
-  deny(() => set(me, `${room}/devices/x/y/z`, device('me')));
-  for (const more of [{ endpoint: 'http://a.com' }, { endpoint: `https://${'a'.repeat(1000)}` }, { prefs: { admin: true } }, { prefs: 'x' }, { region: 7 }, { extra: 1 }, { updatedAt: timestamp(0) }, { p256dh: 'k'.repeat(121) }, { auth: 'k'.repeat(41) }, { coupleId: 'none' }] as Doc[]) {
-    deny(() => set(me, `${room}/devices/x3`, device('me', more)));
+  allow(() => set(me, `${at}/x1`, device('me')));
+  allow(() => set(partner, `${at}/x2`, device('partner')));
+  allow(() => set(partner, `${at}/x1`, device('partner'))); // 같은 휴대폰에서 계정을 바꾼 경우
+  for (const who of [me, partner]) {
+    allow(() => db.list(who, at));
+    allow(() => db.get(who, `${at}/x2`));
   }
-  allow(() => set(me, `${room}/schedules/c1`, schedule()));
-  deny(() => set(stranger, `${room}/schedules/c1`, schedule()));
-  for (const more of [{ plans: Array(41).fill('a') }, { recorded: Array(41).fill('a') }, { firstMetDate: '작년' }, { extra: 1 }, { updatedAt: timestamp(0) }] as Doc[]) {
-    deny(() => set(me, `${room}/schedules/c1`, schedule(more)));
+  for (const who of [null, stranger]) {
+    deny(() => db.list(who, at));
+    deny(() => db.get(who, `${at}/x2`));
+    deny(() => remove(who, `${at}/x2`));
+    deny(() => set(who, `${at}/x3`, device(who?.uid ?? 'me')));
   }
-
-  allow(() => db.list(null, `${room}/devices`));
-  allow(() => db.list(null, `${room}/schedules`));
-  for (const who of [null, me, stranger]) {
-    deny(() => db.list(who, 'pushRooms'));
-    deny(() => db.get(who, room));
-    for (const guess of ['main', 'a', 'A1'.repeat(32), 'a1'.repeat(31)]) {
-      deny(() => db.list(who, `pushRooms/${guess}/devices`));
-      deny(() => db.list(who, `pushRooms/${guess}/schedules`));
-      deny(() => remove(who, `pushRooms/${guess}/devices/x1`));
-      deny(() => remove(who, `pushRooms/${guess}/schedules/c1`));
-    }
+  deny(() => set(user('me', false), `${at}/x3`, device('me')));
+  deny(() => set(me, `${at}/x3`, device('partner')));
+  deny(() => set(me, `${at}/x!3`, device('me')));
+  for (const more of [{ endpoint: 'http://a.com' }, { endpoint: `https://${'a'.repeat(1000)}` }, { prefs: { admin: true } }, { prefs: 'x' }, { region: 7 }, { region: 'a'.repeat(21) }, { extra: 1 }, { updatedAt: timestamp(0) }, { p256dh: 'k'.repeat(121) }, { p256dh: 1 }, { auth: 'k'.repeat(41) }, { auth: 1 }] as Doc[]) {
+    deny(() => set(me, `${at}/x3`, device('me', more)));
   }
-  deny(() => set(me, 'pushRooms/main/devices/x1', device('me')));
-  deny(() => set(me, 'pushRooms/main/schedules/c1', schedule()));
-  allow(() => remove(null, `${room}/devices/x1`));
-  allow(() => remove(null, `${room}/schedules/c1`));
+  allow(() => remove(me, `${at}/x2`)); // 더는 쓸 수 없는 상대 휴대폰을 치운다
   update(me, 'couples/c1', { status: 'ended', updatedAt: SERVER_TIME });
-  deny(() => set(me, `${room}/devices/x3`, device('me')));
-  deny(() => set(me, `${room}/schedules/c1`, schedule()));
+  for (const who of [me, partner]) {
+    deny(() => db.list(who, at));
+    deny(() => set(who, `${at}/x4`, device(who.uid)));
+    deny(() => remove(who, `${at}/x1`));
+  }
 });
 
 test('정해 두지 않은 곳은 모두 막혀 있다', () => {
