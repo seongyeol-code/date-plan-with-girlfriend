@@ -5,7 +5,11 @@ import type { PushKind, PushPrefs, PushSchedule } from '../utils/push';
 export type PushProblem = 'unset' | 'denied' | 'failed';
 
 export class PushError extends Error {
-  constructor(readonly problem: PushProblem) {
+  constructor(
+    readonly problem: PushProblem,
+    /** 서버가 알려준 이유. 고칠 사람이 볼 수 있게 화면에 작게 보여준다. */
+    readonly why = '',
+  ) {
     super(problem);
   }
 }
@@ -21,10 +25,10 @@ async function post(path: string, body: object, signedIn = true): Promise<Record
       body: JSON.stringify(body),
     });
     if (response.ok) return (await response.json()) as Record<string, unknown>;
-    const { error } = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new PushError(error === 'unset' || error === 'denied' ? error : 'failed');
+    const { error, why } = (await response.json().catch(() => ({}))) as { error?: string; why?: string };
+    throw new PushError(error === 'unset' || error === 'denied' ? error : 'failed', [response.status, error, why].filter(Boolean).join(' '));
   } catch (error) {
-    throw error instanceof PushError ? error : new PushError('failed');
+    throw error instanceof PushError ? error : new PushError('failed', error instanceof Error ? error.message : '');
   }
 }
 

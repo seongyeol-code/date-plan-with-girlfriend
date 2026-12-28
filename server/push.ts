@@ -36,8 +36,8 @@ interface Device extends Subscription {
   region: string;
 }
 
-/** gone: 앱을 지웠거나 알림을 꺼서 더는 쓸 수 없는 주소 */
-export type SendResult = 'sent' | 'gone' | 'failed';
+/** gone: 앱을 지웠거나 알림을 꺼서 더는 쓸 수 없는 주소, 그 밖의 글은 보내지 못한 이유 */
+export type SendResult = 'sent' | 'gone' | { failed: string };
 export type Send = (to: Subscription, message: PushMessage, ttlSeconds: number) => Promise<SendResult>;
 
 export interface PushOptions {
@@ -64,6 +64,8 @@ class Refused extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    /** 화면에 그대로 보여줄 이유 */
+    readonly why?: string,
   ) {
     super(code);
   }
@@ -110,24 +112,43 @@ function toDevice(id: string, data: Fields): Device | null {
   };
 }
 
-function webPushSender(publicKey: string, privateKey: string): Send {
-  // 애플은 연락할 주소가 없으면 받지 않는다.
-  const app = process.env.APP_URL ?? '';
-  const subject = /^https:\/\/[^/]+\.[a-z]+/.test(app) ? app : 'https://ai.studio';
+/** 인터넷 문제면 "fetch failed" 뒤에 진짜 이유가 숨어 있다. */
+function reasonOf(error: unknown): string {
+  const { message = String(error), cause } = error as Error & { cause?: { code?: string; message?: string } };
+  return [message, cause?.code ?? cause?.message].filter(Boolean).join(' ');
+}
+
+export function webPushSender(publicKey: string, privateKey: string, fetcher: typeof fetch = fetch): Send {
+  // 애플은 연락할 주소가 없으면 받지 않는다. 앱 주소가 이상하면 쓰지 않는다.
+  let subject = 'https://ai.studio';
+  try {
+    const app = new URL(process.env.APP_URL ?? '');
+    if (app.protocol === 'https:' && app.hostname.includes('.')) subject = app.origin;
+  } catch {
+    // 기본값을 쓴다.
+  }
   return async (to, message, ttlSeconds) => {
     try {
-      await webpush.sendNotification(to, JSON.stringify(message), {
+      const { endpoint, method, headers, body } = webpush.generateRequestDetails(to, JSON.stringify(message), {
         vapidDetails: { subject, publicKey, privateKey },
         TTL: ttlSeconds,
         urgency: 'high',
-        timeout: 8_000,
       });
-      return 'sent';
+      // 날씨나 Firestore와 같은 방법으로 보낸다. 길이는 fetch가 알아서 적는다.
+      const { 'Content-Length': _, ...rest } = headers as Record<string, string | number>;
+      const response = await fetcher(endpoint, {
+        method,
+        headers: Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])),
+        body: new Uint8Array(body),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.ok) return 'sent';
+      if (response.status === 404 || response.status === 410) return 'gone';
+      throw new Error(`${response.status} ${(await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160)}`.trim());
     } catch (error) {
-      const status = (error as { statusCode?: number }).statusCode;
-      if (status === 404 || status === 410) return 'gone';
-      console.error('[push] send failed', status ?? (error as Error).message);
-      return 'failed';
+      const failed = `${new URL(to.endpoint).hostname} ${reasonOf(error)}`;
+      console.error('[push] send failed', failed);
+      return { failed };
     }
   };
 }
@@ -151,7 +172,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
   const router = Router();
   const keys = secret && secret.length >= MIN_SECRET ? keysFrom(secret) : null;
   if (secret && !keys) console.error(`[push] PUSH_SECRET은 ${MIN_SECRET}글자보다 길어야 해요.`);
-  const deliver = send ?? (keys ? webPushSender(keys.publicKey, keys.privateKey) : async () => 'failed' as const);
+  const deliver = send ?? (keys ? webPushSender(keys.publicKey, keys.privateKey) : async () => ({ failed: 'no key' }));
   const devicesAt = keys ? `pushRooms/${keys.room}/devices` : '';
   const schedulesAt = keys ? `pushRooms/${keys.room}/schedules` : '';
 
@@ -171,13 +192,15 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       if (!keys) throw new Refused(503, 'unset');
       res.json((await run(req, res)) ?? {});
     } catch (error) {
-      if (error instanceof Refused) return void res.status(error.status).json({ error: error.code });
+      if (error instanceof Refused) return void res.status(error.status).json({ error: error.code, why: error.why });
+      // 서버만 아는 주소가 이유에 섞여 나가지 않게 지운다.
+      const why = reasonOf(error).replaceAll(keys?.room ?? '-', '…').slice(0, 240);
+      console.error('[push]', req.path, why);
       if (error instanceof FirestoreError) {
         const denied = error.status === 401 || error.status === 403;
-        return void res.status(denied ? 403 : 502).json({ error: denied ? 'denied' : 'store' });
+        return void res.status(denied ? 403 : 502).json({ error: denied ? 'denied' : 'store', why });
       }
-      console.error('[push]', error instanceof Error ? error.message : error);
-      res.status(500).json({ error: 'failed' });
+      res.status(500).json({ error: 'failed', why });
     }
   };
 
@@ -196,21 +219,23 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
     return { token, uid, coupleId, partnerId: members.find((m) => m !== uid) ?? '', name: text(names[uid]) || '상대' };
   }
 
-  async function devices(): Promise<Device[]> {
-    const all = await store.list(devicesAt, null);
+  /** 부른 사람이 있으면 그 사람의 로그인으로 읽는다. */
+  async function devices(token: string | null): Promise<Device[]> {
+    const all = await store.list(devicesAt, token);
     return all.flatMap(({ id, data }) => toDevice(id, data) ?? []);
   }
 
   /** 하나가 실패해도 나머지는 보낸다. 더는 쓸 수 없는 기기는 목록에서 지운다. */
-  async function sendAll(jobs: { to: Device; message: PushMessage; ttl: number }[]): Promise<number> {
+  async function sendAll(jobs: { to: Device; message: PushMessage; ttl: number }[], token: string | null) {
     const results = await Promise.all(
       jobs.map(async ({ to, message, ttl }) => {
         const result = await deliver({ endpoint: to.endpoint, keys: to.keys }, message, ttl);
-        if (result === 'gone') await store.remove(`${devicesAt}/${to.id}`, null).catch(() => undefined);
+        if (result === 'gone') await store.remove(`${devicesAt}/${to.id}`, token).catch(() => undefined);
         return result;
       }),
     );
-    return results.filter((r) => r === 'sent').length;
+    const problems = results.flatMap((r) => (r === 'sent' ? [] : r === 'gone' ? ['등록이 만료된 휴대폰'] : [r.failed]));
+    return { sent: results.length - problems.length, ...(problems.length > 0 ? { why: [...new Set(problems)].join(' / ') } : {}) };
   }
 
   router.get('/key', route(async () => ({ key: keys?.publicKey })));
@@ -242,11 +267,11 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
   router.post(
     '/leave',
     route(async (req) => {
-      const { coupleId } = await member(req);
-      const theirs = (await devices()).filter((d) => d.coupleId === coupleId);
+      const { token, coupleId } = await member(req);
+      const theirs = (await devices(token)).filter((d) => d.coupleId === coupleId);
       await Promise.all([
-        store.remove(`${schedulesAt}/${coupleId}`, null),
-        ...theirs.map((d) => store.remove(`${devicesAt}/${d.id}`, null)),
+        store.remove(`${schedulesAt}/${coupleId}`, token),
+        ...theirs.map((d) => store.remove(`${devicesAt}/${d.id}`, token)),
       ]);
     }),
   );
@@ -263,11 +288,12 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
   router.post(
     '/test',
     route(async (req) => {
-      const { uid } = await member(req);
+      const { token, uid } = await member(req);
       const endpoint = text(req.body.endpoint);
-      const mine = (await devices()).filter((d) => d.ownerId === uid && d.endpoint === endpoint);
-      const sent = await sendAll(mine.map((to) => ({ to, message: testMessage(), ttl: 10 * 60 })));
-      if (sent === 0) throw new Refused(502, 'not-sent');
+      const mine = (await devices(token)).filter((d) => d.ownerId === uid && d.endpoint === endpoint);
+      if (mine.length === 0) throw new Refused(409, 'not-registered');
+      const { sent, why } = await sendAll(mine.map((to) => ({ to, message: testMessage(), ttl: 10 * 60 })), token);
+      if (sent === 0) throw new Refused(424, 'not-sent', why);
       return { sent };
     }),
   );
@@ -280,7 +306,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       const kind = text(req.body.kind) as PushKind;
       const id = text(req.body.id);
       if (!/^[\w-]{1,300}$/.test(id)) throw new Refused(400, 'id');
-      const theirs = (await devices()).filter((d) => d.ownerId === partnerId && d.coupleId === coupleId && d.prefs[kind]);
+      const theirs = (await devices(token)).filter((d) => d.ownerId === partnerId && d.coupleId === coupleId && d.prefs[kind]);
       if (theirs.length === 0) return { sent: 0 };
 
       const fresh = (data: Fields | null, by: string, at: string): Fields => {
@@ -311,7 +337,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       } else {
         throw new Refused(400, 'kind');
       }
-      return { sent: await sendAll(theirs.map((to) => ({ to, message: write(to), ttl: DAY }))) };
+      return { sent: (await sendAll(theirs.map((to) => ({ to, message: write(to), ttl: DAY })), token)).sent };
     }),
   );
 
@@ -325,7 +351,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       if (!isIsoDate(date)) throw new Refused(400, 'date');
       if (!SLOTS.includes(slot)) throw new Refused(400, 'slot');
 
-      const all = await devices();
+      const all = await devices(null);
       const jobs: { to: Device; message: () => Promise<PushMessage>; ttl: number }[] = [];
       const add = (coupleId: string, kind: PushKind, ttl: number, message: (d: Device) => Promise<PushMessage>) => {
         for (const to of all) if (to.coupleId === coupleId && to.prefs[kind]) jobs.push({ to, ttl, message: () => message(to) });
@@ -362,7 +388,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
         done.add(mark);
       }
       const ready = await Promise.all(jobs.map(async ({ to, ttl, message }) => ({ to, ttl, message: await message() })));
-      return { due: jobs.length, sent: await sendAll(ready) };
+      return { due: jobs.length, ...(await sendAll(ready, null)) };
     }),
   );
 

@@ -268,7 +268,7 @@ export function usePush({ uid, authReady, myName, coupleStatus, coupleId, today,
 
   async function test(): Promise<void> {
     const subscription = await currentSubscription();
-    if (!linkedId || !subscription) throw new PushError('failed');
+    if (!linkedId || !subscription) throw new PushError('failed', 'no-subscription');
     await sendTest(linkedId, subscription.endpoint);
   }
 
