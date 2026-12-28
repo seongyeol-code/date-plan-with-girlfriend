@@ -179,6 +179,20 @@ export function BackButton({ onClick, className = '' }: { onClick: () => void; c
   );
 }
 
+/** 이름 첫 글자로 만든 프로필 동그라미 */
+export function Avatar({ name, mine, className = 'size-9 text-base' }: { name: string; mine: boolean; className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`grid place-items-center shrink-0 rounded-full font-title ${
+        mine ? 'bg-blush text-rosewood' : 'bg-line text-ink'
+      } ${className}`}
+    >
+      {Array.from(name.trim())[0] ?? '나'}
+    </span>
+  );
+}
+
 /** 화면 아래에 붙어 있는 큰 버튼 자리 */
 export function BottomBar({ children }: { children: ReactNode }) {
   return (

@@ -11,7 +11,8 @@ import { splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
 import { pathOf, stackFor, type Route } from '../hooks/useRoute';
 import { addPlan, emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
-import { agoLabel, groupByEntry, hasNews, parseSeen } from './reactions';
+import { EMOJI_CHOICES, emojiKey, emojiOf, HEART, lastEmoji, QUICK_EMOJIS } from './emoji';
+import { agoLabel, groupByEntry, hasNews, parseSeen, tally, threadsOf } from './reactions';
 import { spinTo, winningIndex } from './wheel';
 import type { DiaryDraft, WeatherCondition } from '../types';
 
@@ -320,13 +321,18 @@ test('뒤로 가기: 기록을 고치다가 뒤로 가면 보던 기록으로, �
   assert.deepEqual(stackFor(['#/edit/e'], entry), ['#/entry/e']);
 });
 
-test('좋아요와 댓글을 기록별로 모으고, 상대가 남긴 것만 새 소식으로 친다', () => {
+const talk = (id: string, authorId: string, createdAtMs: number, replyTo: string | null = null) => ({
+  id, entryId: 'a', authorId, text: id, replyTo, likedBy: [], createdAtMs, sending: false,
+});
+
+test('이모지와 댓글을 기록별로 모으고, 상대가 남긴 것만 새 소식으로 친다', () => {
   const by = groupByEntry(
-    [{ entryId: 'a', authorId: 'me', createdAtMs: 900 }, { entryId: 'b', authorId: 'du', createdAtMs: 50 }],
     [
-      { id: 'c2', entryId: 'a', authorId: 'du', text: '둘', createdAtMs: 200, sending: false },
-      { id: 'c1', entryId: 'a', authorId: 'me', text: '하나', createdAtMs: 100, sending: false },
+      { entryId: 'a', authorId: 'me', emoji: HEART, createdAtMs: 900 },
+      { entryId: 'b', authorId: 'du', emoji: '1f602', createdAtMs: 50 },
+      { entryId: 'c', authorId: 'du', emoji: '<b>', createdAtMs: 9999 },
     ],
+    [talk('c2', 'du', 200), talk('c1', 'me', 100)],
     'me',
   );
   const a = by.get('a');
@@ -340,6 +346,41 @@ test('좋아요와 댓글을 기록별로 모으고, 상대가 남긴 것만 새
   assert.equal(hasNews(b, 'b', seen), false);
 });
 
+test('같은 이모지는 하나로 모으고 먼저 달린 것부터 보여준다', () => {
+  const r = (emoji: string, authorId: string) => ({ entryId: 'a', emoji, authorId, createdAtMs: 1 });
+  assert.deepEqual(tally([r('1f525', 'me'), r('1f602', 'du'), r('1f525', 'du')]), [
+    { emoji: '1f525', authorIds: ['me', 'du'] },
+    { emoji: '1f602', authorIds: ['du'] },
+  ]);
+});
+
+test('답글은 원래 댓글 아래로 모으고, 원래 댓글이 없으면 사라지지 않게 따로 보여준다', () => {
+  const shape = (list: ReturnType<typeof talk>[]) => threadsOf(list).map((t) => [t.comment.id, ...t.replies.map((x) => x.id)]);
+  assert.deepEqual(shape([talk('1', 'me', 1), talk('2', 'du', 2), talk('3', 'du', 3, '1'), talk('4', 'me', 4, '1')]), [['1', '3', '4'], ['2']]);
+  assert.deepEqual(shape([talk('3', 'du', 3, 'gone'), talk('5', 'me', 5, '3')]), [['3', '5']]);
+  const odd = [talk('1', 'me', 1), talk('2', 'du', 2, '1'), talk('3', 'du', 3, '2'), talk('4', 'du', 4, '4')];
+  assert.deepEqual(threadsOf(odd).flatMap((t) => [t.comment.id, ...t.replies.map((x) => x.id)]).sort(), ['1', '2', '3', '4']);
+});
+
+test('이모지를 저장할 글자로 바꾸고 되돌린다', () => {
+  assert.equal(emojiKey('❤️'), HEART);
+  assert.equal(emojiKey('❤'), HEART);
+  assert.equal(emojiKey('😂'), '1f602');
+  const all = [...EMOJI_CHOICES, ...QUICK_EMOJIS, '👩🏽‍❤️‍💋‍👨🏻', '🇰🇷', '1️⃣', '🏴󠁧󠁢󠁥󠁮󠁧󠁿'];
+  for (const emoji of all) assert.equal(emojiOf(emojiKey(emoji)), emoji);
+  assert.equal(new Set(EMOJI_CHOICES.map(emojiKey)).size, EMOJI_CHOICES.length);
+  assert.equal(EMOJI_CHOICES.length % 7, 0);
+  for (const bad of ['', 'x', '1F602', '1f602-', 'ffffff', '😂']) assert.equal(emojiOf(bad), null);
+});
+
+test('키보드로 넣은 글에서 이모지만 하나 꺼낸다', () => {
+  assert.equal(lastEmoji('ㅋㅋ😂'), '😂');
+  assert.equal(lastEmoji('😂🔥'), '🔥');
+  assert.equal(lastEmoji('👨‍👩‍👧'), '👨‍👩‍👧');
+  assert.equal(lastEmoji('🇰🇷'), '🇰🇷');
+  for (const none of ['', 'ㅋ', 'abc 12#']) assert.equal(lastEmoji(none), null);
+});
+
 test('새 소식을 본 기록이 깨졌거나 없으면 지난 일주일 치부터 알린다', () => {
   const now = 10 * 86_400_000;
   for (const raw of [null, '', '{', '1', '{"since":"x","entries":{}}', '{"since":1}']) {
@@ -349,12 +390,12 @@ test('새 소식을 본 기록이 깨졌거나 없으면 지난 일주일 치부
 });
 
 test('댓글을 쓴 때를 짧게 보여준다', () => {
-  const now = new Date(2026, 11, 28, 16, 0).getTime();
+  const now = Date.UTC(2026, 11, 28);
   const min = 60_000;
-  assert.equal(agoLabel(now + 5 * min, now), '방금');
-  assert.equal(agoLabel(now - 59_000, now), '방금');
-  assert.equal(agoLabel(now - 5 * min, now), '5분 전');
-  assert.equal(agoLabel(now - 23 * 60 * min, now), '23시간 전');
-  assert.equal(agoLabel(now - 25 * 60 * min, now), '12월 27일');
-  assert.equal(agoLabel(new Date(2025, 11, 31).getTime(), now), '2025년 12월 31일');
+  const day = 1440 * min;
+  const cases: [number, string][] = [
+    [-5 * min, '방금'], [59_000, '방금'], [min, '1분'], [59 * min, '59분'], [60 * min, '1시간'], [day - 1, '23시간'],
+    [day, '1일'], [7 * day - 1, '6일'], [7 * day, '1주'], [60 * day, '8주'],
+  ];
+  for (const [ago, label] of cases) assert.equal(agoLabel(now - ago, now), label);
 });

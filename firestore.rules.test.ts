@@ -259,81 +259,126 @@ test('끊으면 두 사람 모두 상대 기록을 바로 못 읽고, 일정만 
   }
 });
 
-const like = (uid: string, owner: string, more: Doc = {}): Doc => ({
-  entryId: 'd1', entryOwnerId: owner, authorId: uid, createdAt: SERVER_TIME, ...more,
+const reaction = (uid: string, owner: string, more: Doc = {}): Doc => ({
+  entryId: 'd1', entryOwnerId: owner, authorId: uid, emoji: '1f602', createdAt: SERVER_TIME, ...more,
 });
-const comment = (uid: string, owner: string, more: Doc = {}): Doc => ({ ...like(uid, owner), text: '또 가자', ...more });
+const comment = (uid: string, owner: string, more: Doc = {}): Doc => ({
+  entryId: 'd1', entryOwnerId: owner, authorId: uid, text: '또 가자', createdAt: SERVER_TIME, ...more,
+});
 
-test('좋아요와 댓글: 이어진 두 사람만 서로의 기록에 남기고 읽는다', () => {
+test('이모지와 댓글: 이어진 두 사람만 서로의 기록에 남기고 읽는다', () => {
   connect();
-  allow(() => set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me')));
-  allow(() => set(me, 'couples/c1/likes/d1_me', like('me', 'me')));
+  allow(() => set(partner, 'couples/c1/reactions/d1_partner_1f602', reaction('partner', 'me')));
+  allow(() => set(partner, 'couples/c1/reactions/d1_partner_2764-fe0f', reaction('partner', 'me', { emoji: '2764-fe0f' })));
+  allow(() => set(me, 'couples/c1/reactions/d1_me_1f602', reaction('me', 'me')));
   allow(() => set(partner, 'couples/c1/comments/m1', comment('partner', 'me')));
   allow(() => set(me, 'couples/c1/comments/m2', comment('me', 'partner', { text: '가'.repeat(300) })));
-  for (const name of ['likes', 'comments']) {
+  for (const name of ['reactions', 'comments']) {
     allow(() => db.list(me, `couples/c1/${name}`));
     allow(() => db.list(partner, `couples/c1/${name}`));
     for (const other of [null, stranger]) deny(() => db.list(other, `couples/c1/${name}`));
   }
   deny(() => db.get(stranger, 'couples/c1/comments/m1'));
   deny(() => set(stranger, 'couples/c1/comments/m3', comment('stranger', 'me')));
-  deny(() => set(stranger, 'couples/c1/likes/d1_stranger', like('stranger', 'me')));
+  deny(() => set(stranger, 'couples/c1/reactions/d1_stranger_1f602', reaction('stranger', 'me')));
   deny(() => set(user('partner', false), 'couples/c1/comments/m3', comment('partner', 'me')));
 });
 
-test('좋아요와 댓글: 상대 이름으로 남기거나, 형식이 틀리거나, 없는 기록에는 달 수 없다', () => {
+test('이모지: 상대 이름으로 달거나, 형식이 틀리거나, 없는 기록에는 달 수 없다', () => {
   connect();
-  deny(() => set(partner, 'couples/c1/likes/d1_me', like('me', 'me')));
-  deny(() => set(partner, 'couples/c1/likes/d1_me', like('partner', 'me')));
-  deny(() => set(partner, 'couples/c1/likes/d1_partner', like('me', 'me')));
-  deny(() => set(partner, 'couples/c1/likes/anything', like('partner', 'me')));
-  deny(() => set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me', { extra: 1 })));
-  deny(() => set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me', { createdAt: timestamp(0) })));
-  deny(() => set(partner, 'couples/c1/likes/d9_partner', like('partner', 'me', { entryId: 'd9' })));
+  const at = (emoji: string, entryId = 'd1') => `couples/c1/reactions/${entryId}_partner_${emoji}`;
+  deny(() => set(partner, 'couples/c1/reactions/d1_me_1f602', reaction('me', 'me')));
+  deny(() => set(partner, 'couples/c1/reactions/d1_me_1f602', reaction('partner', 'me')));
+  deny(() => set(partner, at('1f602'), reaction('me', 'me')));
+  deny(() => set(partner, 'couples/c1/reactions/anything', reaction('partner', 'me')));
+  deny(() => set(partner, at('1f525'), reaction('partner', 'me'))); // 이름과 내용이 다른 이모지
+  deny(() => set(partner, at('1f602'), reaction('partner', 'me', { extra: 1 })));
+  deny(() => set(partner, at('1f602'), reaction('partner', 'me', { createdAt: timestamp(0) })));
+  deny(() => set(partner, at('1f602', 'd9'), reaction('partner', 'me', { entryId: 'd9' })));
+  deny(() => set(partner, at('1f602'), reaction('partner', 'stranger')));
+  for (const emoji of ['', '😂', 'LIKE', '1f602-', '1', Array(13).fill('1f602').join('-')]) {
+    deny(() => set(partner, at(emoji), reaction('partner', 'me', { emoji })));
+  }
+  deny(() => set(partner, 'couples/c1/reactions/d1_partner_5', reaction('partner', 'me', { emoji: 5 })));
+});
+
+test('댓글: 상대 이름으로 남기거나, 형식이 틀리거나, 없는 기록에는 달 수 없다', () => {
+  connect();
   deny(() => set(partner, 'couples/c1/comments/m1', comment('me', 'me')));
   deny(() => set(partner, 'couples/c1/comments/m1', comment('partner', 'stranger')));
   for (const more of [
-    { text: '' }, { text: '가'.repeat(301) }, { text: 1 }, { extra: 1 }, { createdAt: timestamp(0) }, { entryId: 'd9' }, { entryId: '../d1' }, { entryOwnerId: 5 },
+    { text: '' }, { text: '가'.repeat(301) }, { text: 1 }, { extra: 1 }, { likedBy: ['me'] }, { createdAt: timestamp(0) },
+    { entryId: 'd9' }, { entryId: '../d1' }, { entryOwnerId: 5 },
   ] as Doc[]) {
     deny(() => set(partner, 'couples/c1/comments/m1', comment('partner', 'me', more)));
   }
   deny(() => set(partner, 'couples/c1/comments/나쁜이름', comment('partner', 'me')));
 });
 
-test('좋아요와 댓글: 고칠 수 없고, 쓴 사람과 기록 주인만 지운다', () => {
+test('답글: 같은 기록에 달린 댓글에만 달 수 있다', () => {
   connect();
+  set(me, 'users/me/diaryEntries/d2', diary('me'));
+  set(partner, 'couples/c1/comments/m1', comment('partner', 'me'));
+  set(partner, 'couples/c1/comments/other', comment('partner', 'me', { entryId: 'd2' }));
+  allow(() => set(me, 'couples/c1/comments/r1', comment('me', 'me', { replyTo: 'm1' })));
+  for (const replyTo of ['nothing', 'other', '', 1, null, '../m1'] as Doc[string][]) {
+    deny(() => set(me, 'couples/c1/comments/r2', comment('me', 'me', { replyTo })));
+  }
+});
+
+test('댓글 좋아요: 자기 것만 넣고 빼며, 글은 고칠 수 없다', () => {
+  connect();
+  const m1 = 'couples/c1/comments/m1';
+  set(partner, m1, comment('partner', 'me'));
+  deny(() => update(me, m1, { likedBy: ['partner'] }));
+  deny(() => update(me, m1, { likedBy: ['me', 'partner'] }));
+  deny(() => update(me, m1, { likedBy: 'me' }));
+  deny(() => update(stranger, m1, { likedBy: ['stranger'] }));
+  allow(() => update(me, m1, { likedBy: ['me'] }));
+  allow(() => update(partner, m1, { likedBy: ['me', 'partner'] }));
+  deny(() => update(me, m1, { likedBy: [] }));
+  deny(() => update(me, m1, { likedBy: ['partner', 'me', 'me'] }));
+  allow(() => update(me, m1, { likedBy: ['partner'] }));
+  for (const who of [me, partner]) {
+    deny(() => update(who, m1, { text: '바꿔치기' }));
+    deny(() => update(who, m1, { likedBy: ['partner', who.uid], text: '바꿔치기' }));
+    deny(() => update(who, m1, { createdAt: timestamp(0) }));
+  }
+});
+
+test('이모지와 댓글: 쓴 사람과 기록 주인만 지운다', () => {
+  connect();
+  const mark = 'couples/c1/reactions/d1_partner_1f602';
   const write = () => {
     set(partner, 'couples/c1/comments/m1', comment('partner', 'me'));
-    set(partner, 'couples/c1/likes/d1_partner', like('partner', 'me'));
+    set(partner, mark, reaction('partner', 'me'));
   };
   write();
-  for (const who of [me, partner]) {
-    deny(() => update(who, 'couples/c1/comments/m1', { text: '바꿔치기' }));
-    deny(() => update(who, 'couples/c1/likes/d1_partner', { createdAt: SERVER_TIME }));
-  }
-  for (const path of ['couples/c1/comments/m1', 'couples/c1/likes/d1_partner']) deny(() => remove(stranger, path));
+  for (const who of [me, partner]) deny(() => update(who, mark, { emoji: '1f525' }));
+  for (const path of ['couples/c1/comments/m1', mark]) deny(() => remove(stranger, path));
   allow(() => remove(partner, 'couples/c1/comments/m1'));
-  allow(() => remove(partner, 'couples/c1/likes/d1_partner'));
+  allow(() => remove(partner, mark));
   write();
   remove(me, 'users/me/diaryEntries/d1'); // 기록을 지운 뒤에도 딸린 것을 치울 수 있다.
   allow(() => remove(me, 'couples/c1/comments/m1'));
-  allow(() => remove(me, 'couples/c1/likes/d1_partner'));
-  set(me, 'couples/c1/comments/m2', comment('me', 'me', { entryId: 'd1', entryOwnerId: 'partner' }));
+  allow(() => remove(me, mark));
+  set(me, 'couples/c1/comments/m2', comment('me', 'partner'));
   allow(() => remove(partner, 'couples/c1/comments/m2'));
   set(me, 'users/me/diaryEntries/d1', diary('me'));
   set(me, 'couples/c1/comments/m3', comment('me', 'me'));
   deny(() => remove(partner, 'couples/c1/comments/m3'));
 });
 
-test('끊으면 좋아요와 댓글을 읽거나 남길 수 없다', () => {
+test('끊으면 이모지와 댓글을 읽거나 남길 수 없다', () => {
   connect();
   set(partner, 'couples/c1/comments/m1', comment('partner', 'me'));
   update(me, 'couples/c1', { status: 'ended', updatedAt: SERVER_TIME });
   for (const who of [me, partner]) {
     deny(() => db.list(who, 'couples/c1/comments'));
-    deny(() => db.list(who, 'couples/c1/likes'));
+    deny(() => db.list(who, 'couples/c1/reactions'));
     deny(() => db.get(who, 'couples/c1/comments/m1'));
     deny(() => set(who, 'couples/c1/comments/m2', comment(who.uid, who.uid)));
+    deny(() => update(who, 'couples/c1/comments/m1', { likedBy: [who.uid] }));
     deny(() => remove(who, 'couples/c1/comments/m1'));
   }
 });

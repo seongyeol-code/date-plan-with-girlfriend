@@ -177,7 +177,7 @@ function AppShell() {
             onAuth={handleAuth}
             loadPhoto={data.loadPhoto}
             photoVersion={data.photoVersion}
-            reactionsOf={reactions.of}
+            feedbackOf={reactions.of}
             isNew={reactions.isNew}
             go={go}
           />
@@ -265,12 +265,14 @@ function AppShell() {
             entry={entry}
             onEdit={mine ? () => go({ view: 'edit', id: entry.id }) : null}
             uid={user?.uid ?? null}
+            myName={(user && couple.couple?.names[user.uid]) || ''}
             partnerName={couple.partnerName}
             status={reactions.status}
-            reactions={reactions.of(entry.id)}
+            feedback={reactions.of(entry.id)}
             onSeen={reactions.markSeen}
-            onLike={() => reactions.toggleLike(entry)}
-            onComment={(text) => reactions.addComment(entry, text)}
+            onReact={(emoji) => reactions.toggle(entry, emoji)}
+            onComment={(text, replyTo) => reactions.addComment(entry, text, replyTo)}
+            onLikeComment={reactions.likeComment}
             onDeleteComment={reactions.removeComment}
             onConnect={() => go({ view: 'connect', id: 'start' })}
             loadPhoto={data.loadPhoto}

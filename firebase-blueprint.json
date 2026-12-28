@@ -459,9 +459,9 @@
         "expiresAt"
       ]
     },
-    "EntryLike": {
-      "title": "EntryLike",
-      "description": "One like by one member on a diary entry. The document id is entryId_authorId.",
+    "EntryReaction": {
+      "title": "EntryReaction",
+      "description": "One like or emoji by one member on a diary entry. The document id is entryId_authorId_emoji.",
       "type": "object",
       "properties": {
         "entryId": {
@@ -477,6 +477,12 @@
           "type": "string",
           "description": "Auth uid of the member who left it."
         },
+        "emoji": {
+          "type": "string",
+          "description": "Emoji as lowercase hex code points joined by '-'. A like is 2764-fe0f.",
+          "maxLength": 84,
+          "pattern": "^[0-9a-f]{2,6}(-[0-9a-f]{2,6}){0,11}$"
+        },
         "createdAt": {
           "type": "string",
           "description": "Server time of creation.",
@@ -487,12 +493,13 @@
         "entryId",
         "entryOwnerId",
         "authorId",
+        "emoji",
         "createdAt"
       ]
     },
     "EntryComment": {
       "title": "EntryComment",
-      "description": "A comment on a diary entry. Comments are never edited, only removed.",
+      "description": "A comment or reply on a diary entry. The text is never edited, only removed.",
       "type": "object",
       "properties": {
         "entryId": {
@@ -517,6 +524,18 @@
           "type": "string",
           "description": "Server time of creation.",
           "format": "date-time"
+        },
+        "replyTo": {
+          "type": "string",
+          "description": "Id of the comment this replies to. Missing on a normal comment.",
+          "maxLength": 128
+        },
+        "likedBy": {
+          "type": "array",
+          "description": "Auth uids of members who liked this comment.",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -583,11 +602,11 @@
       },
       "description": "Any verified account can look up one exact code. Codes cannot be listed."
     },
-    "/couples/{coupleId}/likes/{likeId}": {
+    "/couples/{coupleId}/reactions/{reactionId}": {
       "schema": {
-        "$ref": "#/entities/EntryLike"
+        "$ref": "#/entities/EntryReaction"
       },
-      "description": "Likes on either member's diary entries. Readable while the couple is active."
+      "description": "Likes and emojis on either member's diary entries. Readable while the couple is active."
     },
     "/couples/{coupleId}/comments/{commentId}": {
       "schema": {

@@ -69,16 +69,25 @@ export interface DiaryEntry {
   updatedAtMs: number;
 }
 
-/** 다이어리 기록에 남긴 좋아요. 한 사람이 기록마다 하나씩 남긴다. */
-export interface EntryLike {
+/** 다이어리 기록에 남긴 좋아요나 이모지. 한 사람이 같은 이모지는 기록마다 하나씩 남긴다. */
+export interface EntryReaction {
   entryId: string;
   authorId: string;
+  /** utils/emoji의 emojiKey로 바꾼 값 */
+  emoji: string;
   createdAtMs: number;
 }
 
-export interface EntryComment extends EntryLike {
+export interface EntryComment {
   id: string;
+  entryId: string;
+  authorId: string;
   text: string;
+  /** 답글이면 원래 댓글의 id */
+  replyTo: string | null;
+  /** 이 댓글에 좋아요를 누른 사람 */
+  likedBy: string[];
+  createdAtMs: number;
   /** 아직 서버에 저장되지 않음 */
   sending: boolean;
 }

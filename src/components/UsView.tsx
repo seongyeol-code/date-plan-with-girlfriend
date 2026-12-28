@@ -5,7 +5,8 @@ import type { Route } from '../hooks/useRoute';
 import type { DatePlan, DiaryEntry } from '../types';
 import { ddayLabel, daysTogether, isIsoDate, planDateLabel, shortDate, upcomingAnniversaries } from '../utils/dates';
 import { withAnd } from '../utils/couple';
-import type { EntryReactions } from '../utils/reactions';
+import { emojiOf, HEART } from '../utils/emoji';
+import { tally, type EntryFeedback } from '../utils/reactions';
 import { EntryPhoto, type LoadPhoto } from './EntryPhoto';
 import { PWAInstallButton } from './PWAInstallButton';
 import { button, CoursePhoto, Mascot, Sheet } from './ui';
@@ -24,8 +25,8 @@ interface Props {
   onAuth: () => void;
   loadPhoto: LoadPhoto;
   photoVersion: number;
-  reactionsOf: (entryId: string) => EntryReactions;
-  /** 상대가 새로 남긴 좋아요나 댓글이 있는지 */
+  feedbackOf: (entryId: string) => EntryFeedback;
+  /** 상대가 새로 남긴 이모지나 댓글이 있는지 */
   isNew: (entryId: string) => boolean;
   go: (route: Route) => void;
 }
@@ -40,7 +41,7 @@ const CONNECT_LABEL: Record<CoupleStatus, string> = {
 };
 
 export function UsView(props: Props) {
-  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, reactionsOf, isNew, go } = props;
+  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, feedbackOf, isNew, go } = props;
   const [editingMet, setEditingMet] = useState(false);
   const [met, setMet] = useState(firstMetDate);
   const [next, ...later] = plans;
@@ -188,7 +189,7 @@ export function UsView(props: Props) {
                       {shortDate(entry.visitedDate, today)}
                       {partnerId === entry.ownerId && ` · ${partnerName}`}
                     </span>
-                    <ReactionCounts {...reactionsOf(entry.id)} />
+                    <FeedbackCounts {...feedbackOf(entry.id)} />
                   </span>
                 </button>
               </li>
@@ -249,16 +250,19 @@ export function UsView(props: Props) {
   );
 }
 
-function ReactionCounts({ likes, comments }: EntryReactions) {
-  if (likes.length + comments.length === 0) return null;
+function FeedbackCounts({ reactions, comments }: EntryFeedback) {
+  if (reactions.length + comments.length === 0) return null;
+  const all = tally(reactions);
+  const likes = all.find((t) => t.emoji === HEART)?.authorIds.length ?? 0;
+  const emojis = all.filter((t) => t.emoji !== HEART).slice(0, 3);
   const item = 'inline-flex items-center gap-1';
   return (
-    <span className="flex items-center gap-3 text-sm text-mocha">
-      {likes.length > 0 && (
+    <span className="flex items-center gap-2.5 text-sm text-mocha">
+      {likes > 0 && (
         <span className={item}>
           <Heart aria-hidden="true" className="size-4 text-rose" fill="currentColor" />
           <span className="sr-only">좋아요</span>
-          {likes.length}
+          {likes}
         </span>
       )}
       {comments.length > 0 && (
@@ -268,6 +272,7 @@ function ReactionCounts({ likes, comments }: EntryReactions) {
           {comments.length}
         </span>
       )}
+      {emojis.length > 0 && <span className="tracking-wide">{emojis.map((t) => emojiOf(t.emoji))}</span>}
     </span>
   );
 }

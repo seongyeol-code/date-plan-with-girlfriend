@@ -1,4 +1,6 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -9,16 +11,18 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   type QuerySnapshot,
 } from 'firebase/firestore';
 import { db, logFirestoreError } from '../firebase';
-import type { DiaryEntry, EntryComment, EntryLike } from '../types';
+import type { DiaryEntry, EntryComment, EntryReaction } from '../types';
 import { makeId } from './diaryService';
 
 type EntryRef = Pick<DiaryEntry, 'id' | 'ownerId'>;
 
-/** 한 사람이 기록 하나에 좋아요를 하나만 남기도록 문서 이름을 정해 둔다. firestore.rules와 같아야 한다. */
-const likeRef = (coupleId: string, entryId: string, uid: string) => doc(db, 'couples', coupleId, 'likes', `${entryId}_${uid}`);
+/** 한 사람이 같은 이모지를 두 번 달지 못하도록 문서 이름을 정해 둔다. firestore.rules와 같아야 한다. */
+const reactionRef = (coupleId: string, entryId: string, uid: string, emoji: string) =>
+  doc(db, 'couples', coupleId, 'reactions', `${entryId}_${uid}_${emoji}`);
 const commentRef = (coupleId: string, id: string) => doc(db, 'couples', coupleId, 'comments', id);
 
 /** 방금 쓴 것은 서버 시각이 아직 없어서 이 기기의 시각으로 보여준다. */
@@ -29,8 +33,8 @@ const isGuess = (snap: QuerySnapshot) => snap.metadata.fromCache && snap.docs.le
 
 function watch<T>(
   coupleId: string,
-  name: 'likes' | 'comments',
-  read: (id: string, data: Record<string, unknown>, sending: boolean) => T,
+  name: 'reactions' | 'comments',
+  read: (id: string, data: Record<string, unknown>) => T,
   onChange: (items: T[]) => void,
   onError: (denied: boolean) => void,
 ) {
@@ -39,7 +43,7 @@ function watch<T>(
     { includeMetadataChanges: true },
     (snap) => {
       if (isGuess(snap)) return;
-      onChange(snap.docs.map((d) => read(d.id, d.data({ serverTimestamps: 'estimate' }), d.metadata.hasPendingWrites)));
+      onChange(snap.docs.map((d) => read(d.id, d.data())));
     },
     (error) => {
       logFirestoreError(error, 'list', `couples/{couple}/${name}`);
@@ -48,11 +52,20 @@ function watch<T>(
   );
 }
 
-export function watchLikes(coupleId: string, onChange: (likes: EntryLike[]) => void, onError: (denied: boolean) => void) {
+export function watchReactions(
+  coupleId: string,
+  onChange: (reactions: EntryReaction[]) => void,
+  onError: (denied: boolean) => void,
+) {
   return watch(
     coupleId,
-    'likes',
-    (_, data) => ({ entryId: String(data.entryId), authorId: String(data.authorId), createdAtMs: toMs(data.createdAt) }),
+    'reactions',
+    (_, data) => ({
+      entryId: String(data.entryId),
+      authorId: String(data.authorId),
+      emoji: String(data.emoji),
+      createdAtMs: toMs(data.createdAt),
+    }),
     onChange,
     onError,
   );
@@ -62,13 +75,15 @@ export function watchComments(coupleId: string, onChange: (comments: EntryCommen
   return watch(
     coupleId,
     'comments',
-    (id, data, sending) => ({
+    (id, data) => ({
       id,
       entryId: String(data.entryId),
       authorId: String(data.authorId),
       text: String(data.text ?? ''),
+      replyTo: typeof data.replyTo === 'string' ? data.replyTo : null,
+      likedBy: Array.isArray(data.likedBy) ? data.likedBy.map(String) : [],
       createdAtMs: toMs(data.createdAt),
-      sending,
+      sending: !(data.createdAt instanceof Timestamp),
     }),
     onChange,
     onError,
@@ -82,16 +97,26 @@ const onEntry = (entry: EntryRef, uid: string) => ({
   createdAt: serverTimestamp(),
 });
 
-export async function addLike(coupleId: string, uid: string, entry: EntryRef): Promise<void> {
-  await setDoc(likeRef(coupleId, entry.id, uid), onEntry(entry, uid));
+export async function addReaction(coupleId: string, uid: string, entry: EntryRef, emoji: string): Promise<void> {
+  await setDoc(reactionRef(coupleId, entry.id, uid, emoji), { ...onEntry(entry, uid), emoji });
 }
 
-export async function removeLike(coupleId: string, uid: string, entryId: string): Promise<void> {
-  await deleteDoc(likeRef(coupleId, entryId, uid));
+export async function removeReaction(coupleId: string, reaction: Omit<EntryReaction, 'createdAtMs'>): Promise<void> {
+  await deleteDoc(reactionRef(coupleId, reaction.entryId, reaction.authorId, reaction.emoji));
 }
 
-export async function addComment(coupleId: string, uid: string, entry: EntryRef, text: string): Promise<void> {
-  await setDoc(commentRef(coupleId, makeId('comment')), { ...onEntry(entry, uid), text });
+export async function addComment(
+  coupleId: string,
+  uid: string,
+  entry: EntryRef,
+  text: string,
+  replyTo: string | null,
+): Promise<void> {
+  await setDoc(commentRef(coupleId, makeId('comment')), { ...onEntry(entry, uid), text, ...(replyTo ? { replyTo } : {}) });
+}
+
+export async function likeComment(coupleId: string, uid: string, id: string, on: boolean): Promise<void> {
+  await updateDoc(commentRef(coupleId, id), { likedBy: on ? arrayUnion(uid) : arrayRemove(uid) });
 }
 
 export async function removeComment(coupleId: string, id: string): Promise<void> {
