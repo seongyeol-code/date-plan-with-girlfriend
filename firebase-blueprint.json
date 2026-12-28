@@ -545,6 +545,109 @@
         "text",
         "createdAt"
       ]
+    },
+    "PushDevice": {
+      "title": "PushDevice",
+      "description": "One phone that receives notifications. The document id is derived from its push endpoint.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Auth uid of the phone's user."
+        },
+        "coupleId": {
+          "type": "string",
+          "description": "Active couple this phone belongs to.",
+          "maxLength": 128
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "HTTPS address of the push service for this phone.",
+          "maxLength": 1000
+        },
+        "p256dh": {
+          "type": "string",
+          "description": "Public key the phone made for encrypting messages to it.",
+          "maxLength": 120
+        },
+        "auth": {
+          "type": "string",
+          "description": "Second value the phone made for encrypting messages to it.",
+          "maxLength": 40
+        },
+        "prefs": {
+          "type": "object",
+          "description": "Which kinds of notifications this phone wants, and whether comment text may be shown."
+        },
+        "region": {
+          "type": "string",
+          "description": "Region key used for the weather in the day-before notification.",
+          "maxLength": 20
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "coupleId",
+        "endpoint",
+        "p256dh",
+        "auth",
+        "prefs",
+        "region",
+        "updatedAt"
+      ]
+    },
+    "PushSchedule": {
+      "title": "PushSchedule",
+      "description": "Only the dates needed for timed notifications. No titles or names.",
+      "type": "object",
+      "properties": {
+        "plans": {
+          "type": "array",
+          "description": "Id and date of upcoming plans.",
+          "maxItems": 40,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          }
+        },
+        "firstMetDate": {
+          "type": "string",
+          "description": "First-met date or an empty string."
+        },
+        "recorded": {
+          "type": "array",
+          "description": "Recent dates that already have a diary entry.",
+          "maxItems": 40,
+          "items": {
+            "type": "string",
+            "format": "date"
+          }
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server time of the last change.",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "plans",
+        "firstMetDate",
+        "recorded",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -613,6 +716,18 @@
         "$ref": "#/entities/EntryComment"
       },
       "description": "Comments on either member's diary entries. Readable while the couple is active."
+    },
+    "/pushRooms/{room}/devices/{deviceId}": {
+      "schema": {
+        "$ref": "#/entities/PushDevice"
+      },
+      "description": "room is a 64-character value derived from the server's PUSH_SECRET. It never reaches the client, so only the server can read these."
+    },
+    "/pushRooms/{room}/schedules/{coupleId}": {
+      "schema": {
+        "$ref": "#/entities/PushSchedule"
+      },
+      "description": "Read by the server when it runs on schedule. Same access as devices."
     }
   }
 }

@@ -13,6 +13,7 @@ interface Props {
   accountName: string;
   status: CoupleStatus;
   couple: Couple | null;
+  myName: string;
   partnerName: string;
   /** 초대 링크로 들어왔으면 주소에 있던 코드 */
   codeFromLink: string;
@@ -20,6 +21,7 @@ interface Props {
   onInvite: (name: string) => Promise<void>;
   onFindInvite: (code: string) => Promise<Invite>;
   onAccept: (name: string, invite: Invite) => Promise<void>;
+  onRename: (name: string) => Promise<void>;
   onLeave: () => Promise<void>;
   onBack: () => void;
 }
@@ -119,6 +121,7 @@ export function ConnectView(props: Props) {
         <Waiting couple={couple} onLeave={props.onLeave} />
       ) : (
         <>
+          <MyName name={props.myName} partnerName={partnerName} onRename={props.onRename} />
           <WhatIsShared />
           <Disconnect partnerName={partnerName} onLeave={props.onLeave} />
         </>
@@ -307,6 +310,90 @@ function Waiting({ couple, onLeave }: { couple: Couple; onLeave: () => Promise<v
         {expired ? '새 코드 만들러 가기' : '초대 취소하기'}
       </button>
     </>
+  );
+}
+
+function MyName({ name, partnerName, onRename }: { name: string; partnerName: string; onRename: (name: string) => Promise<void> }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const next = draft?.trim() ?? '';
+
+  async function save() {
+    if (busy || !next) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (next !== name) await onRename(next);
+      setDraft(null);
+      setDone(next !== name);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '다시 눌러주세요.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="my-name" className="flex flex-col gap-3 p-[18px] rounded-3xl border border-line bg-white">
+      {draft === null ? (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <h2 id="my-name" className="text-[15px] text-mocha">
+              {partnerName}에게 보이는 내 이름
+            </h2>
+            <p className="font-title text-[23px] leading-[30px] break-words">{name}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setDraft(name);
+              setDone(false);
+            }}
+            className={`${button.pill} shrink-0`}
+          >
+            바꾸기
+          </button>
+        </div>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+          className="flex flex-col gap-3"
+        >
+          <label className="flex flex-col gap-2">
+            <span id="my-name" className="text-[17px] font-semibold">
+              새 이름
+            </span>
+            {/* 바꾸기를 누른 사람은 바로 쓰려는 것이라 초점을 옮긴다. */}
+            <input value={draft} maxLength={NAME_MAX} autoFocus onChange={(e) => setDraft(e.target.value)} className={field} />
+          </label>
+          <ErrorText>{error}</ErrorText>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setDraft(null);
+                setError(null);
+              }}
+              className={button.soft}
+            >
+              그대로 두기
+            </button>
+            <button type="submit" disabled={busy || !next} className={`${button.primary} min-h-12! rounded-2xl! text-base!`}>
+              {busy ? '바꾸는 중' : '저장하기'}
+            </button>
+          </div>
+        </form>
+      )}
+      <p role="status" className={done ? 'text-[15px] leading-[22px] text-mocha' : 'sr-only'}>
+        {done ? '바꿨어요. 예전에 쓴 댓글에도 새 이름이 나와요.' : ''}
+      </p>
+    </section>
   );
 }
 

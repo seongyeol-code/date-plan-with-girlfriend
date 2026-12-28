@@ -217,9 +217,13 @@ export function useCoupleData(user: User | null, authReady: boolean) {
     saveLocalDiary([entry, ...local]);
   }, []);
 
-  /** 새 기록은 클라우드에 못 올리면 이 기기에 남긴다. 이미 클라우드에 있던 기록을 고치다 실패하면 예외를 던진다. */
+  /**
+   * 새 기록은 클라우드에 못 올리면 이 기기에 남긴다. 이미 클라우드에 있던 기록을 고치다 실패하면 예외를 던진다.
+   * 클라우드에 새로 올린 기록이면 그 id를 돌려준다.
+   */
   const saveEntry = useCallback(
-    async (draft: DiaryDraft, editingId: string | null, photo: PhotoChange): Promise<void> => {
+    async (draft: DiaryDraft, editingId: string | null, photo: PhotoChange): Promise<string | null> => {
+      let added: string | null = null;
       const id = editingId ?? makeId('diary');
       const before = entriesNow.current.find((e) => e.id === id);
       const entry = toEntry(id, uid ?? 'local-guest', draft, before?.createdAtMs);
@@ -234,6 +238,7 @@ export function useCoupleData(user: User | null, authReady: boolean) {
         try {
           await withTimeout(createCloudDiary(uid, id, draft));
           cloudIds.current.add(id);
+          added = id;
         } catch {
           keepOnDevice(entry);
           setNotice(NOTICE.diaryOffline);
@@ -262,6 +267,7 @@ export function useCoupleData(user: User | null, authReady: boolean) {
 
       setPhotoVersion((n) => n + 1);
       showEntries([entry, ...entriesNow.current.filter((e) => e.id !== id)]);
+      return added;
     },
     [uid, keepOnDevice, showEntries],
   );

@@ -105,6 +105,15 @@ service cloud.firestore {
         && after.diff(before).affectedKeys().hasOnly(['firstMetDate', 'updatedAt']);
     }
 
+    // 자기 이름만 바꿀 수 있다.
+    function isRenaming(before, after) {
+      return before.status == 'active'
+        && request.auth.uid in before.members
+        && isShownName(after.names[request.auth.uid])
+        && after.names.diff(before.names).affectedKeys().hasOnly([request.auth.uid])
+        && after.diff(before).affectedKeys().hasOnly(['names', 'updatedAt']);
+    }
+
     function isEnding(before, after) {
       return before.status in ['waiting', 'active']
         && request.auth.uid in before.members
@@ -174,6 +183,36 @@ service cloud.firestore {
     // 쓴 사람이 지울 수 있고, 기록을 지울 때 함께 치우도록 기록 주인도 지울 수 있다.
     function canRemoveReaction() {
       return existing().authorId == request.auth.uid || existing().entryOwnerId == request.auth.uid;
+    }
+
+    // 휴대폰 알림 ---------------------------------------------------------
+    // 앱 서버만 아는 64글자 주소. 화면으로 보내지 않고, 어떤 주소가 있는지도 볼 수 없다.
+    // 이 주소를 아는 것이 곧 서버라는 증거라서, 로그인 없이 도는 예약 실행 때도 읽을 수 있다.
+    function isServerRoom(room) {
+      return room is string && room.matches('^[0-9a-f]{64}$');
+    }
+
+    function isValidPushDevice(data) {
+      return data.keys().hasAll(['ownerId', 'coupleId', 'endpoint', 'p256dh', 'auth', 'prefs', 'region', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'coupleId', 'endpoint', 'p256dh', 'auth', 'prefs', 'region', 'updatedAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.coupleId)
+        && data.endpoint is string && data.endpoint.size() <= 1000 && data.endpoint.matches('^https://.+$')
+        && data.p256dh is string && data.p256dh.size() <= 120
+        && data.auth is string && data.auth.size() <= 40
+        && data.prefs is map
+        && data.prefs.keys().hasOnly(['comments', 'reactions', 'entries', 'plans', 'eve', 'after', 'anniversary', 'showText'])
+        && data.region is string && data.region.size() <= 20
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPushSchedule(data) {
+      return data.keys().hasAll(['plans', 'firstMetDate', 'recorded', 'updatedAt'])
+        && data.keys().hasOnly(['plans', 'firstMetDate', 'recorded', 'updatedAt'])
+        && data.plans is list && data.plans.size() <= 40
+        && isDateOrEmpty(data.firstMetDate)
+        && data.recorded is list && data.recorded.size() <= 40
+        && data.updatedAt == request.time;
     }
 
     // Entity Validation Blueprints (synchronized verbatim with firebase-blueprint.json)
@@ -447,6 +486,7 @@ service cloud.firestore {
         && isValidCouple(incoming())
         && (isJoining(existing(), incoming())
           || isEditingShared(existing(), incoming())
+          || isRenaming(existing(), incoming())
           || isEnding(existing(), incoming()));
       allow delete: if false;
 
@@ -506,6 +546,24 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/couples/$(incoming().coupleId)).data.inviteCode == code;
       allow update: if false;
       allow delete: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection 12, 13: /pushRooms/{room} (휴대폰 알림을 받을 기기와, 시간 맞춰 보낼 일정)
+    match /pushRooms/{room} {
+      match /devices/{deviceId} {
+        allow get, list, delete: if isServerRoom(room);
+        allow create, update: if isServerRoom(room)
+          && isValidId(deviceId)
+          && isValidPushDevice(incoming())
+          && isActiveMember(incoming().coupleId);
+      }
+
+      match /schedules/{coupleId} {
+        allow get, list, delete: if isServerRoom(room);
+        allow create, update: if isServerRoom(room)
+          && isValidPushSchedule(incoming())
+          && isActiveMember(coupleId);
+      }
     }
   }
 }

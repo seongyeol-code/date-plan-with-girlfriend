@@ -100,10 +100,12 @@ function readPlans(docs: { id: string; data: () => unknown }[]): DatePlan[] {
   return docs.flatMap((d) => toPlan({ ...(d.data() as object), id: d.id }) ?? []);
 }
 
-export function watchPlans(coupleId: string, onChange: (plans: DatePlan[]) => void, onError: () => void) {
+/** sure가 false면 인터넷이 끊겨 서버의 답을 받지 못한 빈 목록이다. */
+export function watchPlans(coupleId: string, onChange: (plans: DatePlan[], sure: boolean) => void, onError: () => void) {
   return onSnapshot(
     collection(db, 'couples', coupleId, 'plans'),
-    (snap) => onChange(readPlans(snap.docs)),
+    { includeMetadataChanges: true },
+    (snap) => onChange(readPlans(snap.docs), !snap.metadata.fromCache),
     (error) => {
       logFirestoreError(error, 'list', `couples/${coupleId}/plans`);
       onError();
@@ -173,6 +175,11 @@ export async function endCouple(id: string): Promise<void> {
 
 export async function setSharedFirstMet(id: string, date: string): Promise<void> {
   await updateDoc(coupleRef(id), { firstMetDate: date, updatedAt: serverTimestamp() });
+}
+
+/** 상대에게 보이는 내 이름을 바꾼다. 예전 댓글과 기록에도 새 이름이 나온다. */
+export async function renameMember(id: string, uid: string, name: string): Promise<void> {
+  await updateDoc(coupleRef(id), { [`names.${uid}`]: name, updatedAt: serverTimestamp() });
 }
 
 export async function deleteLink(uid: string): Promise<void> {

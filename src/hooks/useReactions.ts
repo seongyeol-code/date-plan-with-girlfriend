@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { announce } from '../services/pushService';
 import {
   addComment as sendComment,
   addReaction,
@@ -92,11 +93,11 @@ export function useReactions({ uid, coupleStatus, coupleId }: Options) {
     if (!linkedId || !uid) return;
     const mine = of(entry.id).reactions.find((r) => r.authorId === uid && r.emoji === emoji);
     if (mine) await removeReaction(linkedId, mine);
-    else await addReaction(linkedId, uid, entry, emoji);
+    else announce(linkedId, 'reactions', await addReaction(linkedId, uid, entry, emoji));
   }
 
   async function addComment(entry: DiaryEntry, text: string, replyTo: string | null): Promise<void> {
-    if (linkedId && uid) await sendComment(linkedId, uid, entry, text, replyTo);
+    if (linkedId && uid) announce(linkedId, 'comments', await sendComment(linkedId, uid, entry, text, replyTo));
   }
 
   async function likeComment(comment: EntryComment): Promise<void> {
