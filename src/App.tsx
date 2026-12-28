@@ -3,6 +3,7 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebas
 import { Heart, MapPin, Sun, WifiOff, X } from 'lucide-react';
 import { auth, googleProvider } from './firebase';
 import { AiView } from './components/AiView';
+import { AlertsView } from './components/AlertsView';
 import { ConnectView } from './components/ConnectView';
 import { CourseDetail } from './components/CourseDetail';
 import { CoursesView, NO_FILTER } from './components/CoursesView';
@@ -18,10 +19,12 @@ import { ALL_COURSES, WEATHER_REGIONS } from './data/courses';
 import { useCouple } from './hooks/useCouple';
 import { useCoupleData } from './hooks/useCoupleData';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { usePush } from './hooks/usePush';
 import { useReactions } from './hooks/useReactions';
-import { useRoute, type Tab } from './hooks/useRoute';
+import { parse, useRoute, type Tab } from './hooks/useRoute';
 import { useWeather } from './hooks/useWeather';
 import { byNewest, makeId } from './services/diaryService';
+import { announce } from './services/pushService';
 import type { Course } from './types';
 import { AI_COURSE_ID, courseForDistrict, courseFromPlan, planFromCourse } from './utils/courses';
 import { todayIso } from './utils/dates';
@@ -100,6 +103,29 @@ function AppShell() {
     () => [...data.entries, ...couple.partnerEntries].sort(byNewest),
     [data.entries, couple.partnerEntries],
   );
+  const push = usePush({
+    uid: user?.uid ?? null,
+    authReady,
+    myName: couple.myName,
+    coupleStatus: couple.status,
+    coupleId: couple.couple?.id ?? null,
+    today,
+    ready: couple.plansLoaded && !data.loading,
+    plans: couple.plans,
+    entries: allEntries,
+    firstMetDate: couple.firstMetDate,
+  });
+
+  // 앱이 열려 있을 때 알림을 누르면 새로 열지 않고 그 화면으로 옮긴다. (public/push-sw.js)
+  useEffect(() => {
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const onMessage = ({ data: message }: MessageEvent) => {
+      if (message?.type === 'open' && typeof message.hash === 'string') go(parse(message.hash));
+    };
+    worker.addEventListener('message', onMessage);
+    return () => worker.removeEventListener('message', onMessage);
+  }, [go]);
 
   useEffect(
     () =>
@@ -179,6 +205,7 @@ function AppShell() {
             photoVersion={data.photoVersion}
             feedbackOf={reactions.of}
             isNew={reactions.isNew}
+            push={push}
             go={go}
           />
         );
@@ -218,13 +245,27 @@ function AppShell() {
             accountName={user?.displayName ?? ''}
             status={couple.status}
             couple={couple.couple}
+            myName={couple.myName}
             partnerName={couple.partnerName}
             codeFromLink={route.id === 'start' ? '' : route.id}
             onAuth={handleAuth}
             onInvite={couple.invite}
             onFindInvite={couple.findInvite}
             onAccept={couple.accept}
-            onLeave={couple.leave}
+            onRename={couple.rename}
+            onLeave={async () => {
+              await push.leave();
+              await couple.leave();
+            }}
+            onBack={() => back({ view: 'us' })}
+          />
+        );
+      case 'alerts':
+        return (
+          <AlertsView
+            push={push}
+            partnerName={couple.partnerName}
+            onConnect={() => go({ view: 'connect', id: 'start' })}
             onBack={() => back({ view: 'us' })}
           />
         );
@@ -265,7 +306,7 @@ function AppShell() {
             entry={entry}
             onEdit={mine ? () => go({ view: 'edit', id: entry.id }) : null}
             uid={user?.uid ?? null}
-            myName={(user && couple.couple?.names[user.uid]) || ''}
+            myName={couple.myName}
             partnerName={couple.partnerName}
             status={reactions.status}
             feedback={reactions.of(entry.id)}
@@ -275,6 +316,7 @@ function AppShell() {
             onLikeComment={reactions.likeComment}
             onDeleteComment={reactions.removeComment}
             onConnect={() => go({ view: 'connect', id: 'start' })}
+            toComments={route.part === 'comments'}
             loadPhoto={data.loadPhoto}
             photoVersion={data.photoVersion}
             onBack={() => back({ view: 'us' })}
@@ -295,7 +337,8 @@ function AppShell() {
             weather={weather.report?.condition ?? null}
             loadPhoto={data.loadPhoto}
             onSave={async (draft, photo) => {
-              await data.saveEntry(draft, entry?.id ?? null, photo);
+              const added = await data.saveEntry(draft, entry?.id ?? null, photo);
+              if (added && couple.partnerId && couple.couple) announce(couple.couple.id, 'entries', added);
               // 기록을 남긴 일정은 예정 목록에서 뺀다.
               if (plan) couple.removePlan(plan.id);
               go(entry ? { view: 'entry', id: entry.id } : { view: 'us' });

@@ -1,8 +1,12 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { firestore } from './server/firestore';
+import { pushRouter } from './server/push';
+import type { HourlyForecast } from './src/utils/push';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -116,6 +120,42 @@ app.get('/api/weather', async (req, res) => {
     });
   }
 });
+
+/** 휴대폰 알림에 쓰는 하루치 예보 */
+async function fetchForecast(region: string, date: string): Promise<HourlyForecast | null> {
+  const { lat, lon } = REGION_COORDS[region];
+  const hourly = 'temperature_2m,precipitation_probability,rain,showers,snowfall,wind_speed_10m,weather_code';
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${hourly}&wind_speed_unit=ms&timezone=Asia%2FSeoul&start_date=${date}&end_date=${date}`;
+  for (let turn = 0; turn < 2; turn += 1) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(6_000) }).catch(() => null);
+    if (!response?.ok) continue;
+    const { hourly: h } = (await response.json()) as { hourly?: Record<string, (number | null)[]> };
+    if (!h?.temperature_2m) continue;
+    return {
+      temperature: h.temperature_2m,
+      chance: h.precipitation_probability ?? [],
+      rain: (h.rain ?? []).map((mm, i) => (mm ?? 0) + (h.showers?.[i] ?? 0)),
+      snow: h.snowfall ?? [],
+      wind: h.wind_speed_10m ?? [],
+      code: h.weather_code ?? [],
+    };
+  }
+  return null;
+}
+
+const { projectId, firestoreDatabaseId } = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8'),
+) as { projectId: string; firestoreDatabaseId: string };
+
+app.use(
+  '/api/push',
+  pushRouter({
+    secret: process.env.PUSH_SECRET?.trim(),
+    store: firestore(projectId, firestoreDatabaseId),
+    forecast: fetchForecast,
+    isRegion: (key) => Object.hasOwn(REGION_COORDS, key),
+  }),
+);
 
 interface RecommendBody {
   region?: string;

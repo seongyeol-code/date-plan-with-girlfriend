@@ -97,8 +97,10 @@ const onEntry = (entry: EntryRef, uid: string) => ({
   createdAt: serverTimestamp(),
 });
 
-export async function addReaction(coupleId: string, uid: string, entry: EntryRef, emoji: string): Promise<void> {
+/** 만든 문서의 이름을 돌려준다. */
+export async function addReaction(coupleId: string, uid: string, entry: EntryRef, emoji: string): Promise<string> {
   await setDoc(reactionRef(coupleId, entry.id, uid, emoji), { ...onEntry(entry, uid), emoji });
+  return `${entry.id}_${uid}_${emoji}`;
 }
 
 export async function removeReaction(coupleId: string, reaction: Omit<EntryReaction, 'createdAtMs'>): Promise<void> {
@@ -111,8 +113,10 @@ export async function addComment(
   entry: EntryRef,
   text: string,
   replyTo: string | null,
-): Promise<void> {
-  await setDoc(commentRef(coupleId, makeId('comment')), { ...onEntry(entry, uid), text, ...(replyTo ? { replyTo } : {}) });
+): Promise<string> {
+  const id = makeId('comment');
+  await setDoc(commentRef(coupleId, id), { ...onEntry(entry, uid), text, ...(replyTo ? { replyTo } : {}) });
+  return id;
 }
 
 export async function likeComment(coupleId: string, uid: string, id: string, on: boolean): Promise<void> {

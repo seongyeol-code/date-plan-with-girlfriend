@@ -42,3 +42,8 @@ function hasFinalConsonant(word: string): boolean {
 export function withAnd(name: string): string {
   return `${name}${hasFinalConsonant(name) ? '과' : '와'}`;
 }
+
+/** 두빈이, 민지가 */
+export function withSubject(name: string): string {
+  return `${name}${hasFinalConsonant(name) ? '이' : '가'}`;
+}

@@ -2,11 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 export type Tab = 'today' | 'courses' | 'us';
 export type Route =
-  | { view: Tab | 'roulette' | 'ai' }
-  | { view: 'course' | 'plan' | 'record' | 'entry' | 'edit' | 'connect'; id: string };
+  | { view: Tab | 'roulette' | 'ai' | 'alerts' }
+  | { view: 'course' | 'plan' | 'record' | 'edit' | 'connect'; id: string }
+  /** comments면 댓글이 있는 곳까지 내려가서 연다. 댓글 알림을 눌렀을 때 쓴다. */
+  | { view: 'entry'; id: string; part?: 'comments' };
 
-function parse(hash: string): Route {
-  const [view = '', rawId = ''] = hash.replace(/^#\/?/, '').split('/');
+export function parse(hash: string): Route {
+  const [view = '', rawId = '', part = ''] = hash.replace(/^#\/?/, '').split('/');
   let id = '';
   try {
     id = decodeURIComponent(rawId);
@@ -18,10 +20,13 @@ function parse(hash: string): Route {
     case 'us':
     case 'roulette':
     case 'ai':
+    case 'alerts':
       return { view };
+    case 'entry':
+      if (!id) return { view: 'today' };
+      return part === 'comments' ? { view, id, part } : { view, id };
     case 'course':
     case 'plan':
-    case 'entry':
     case 'edit':
       return id ? { view, id } : { view: 'today' };
     case 'connect':

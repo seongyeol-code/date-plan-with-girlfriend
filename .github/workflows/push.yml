@@ -1,0 +1,36 @@
+name: 휴대폰 알림
+
+on:
+  schedule:
+    # UTC 시각. 한국 시간으로 저녁 7시 17분, 밤 10시 17분, 밤 11시 17분에 깨어나 정각까지 기다린다.
+    - cron: '17 10 * * *'
+    - cron: '17 13 * * *'
+    - cron: '17 14 * * *'
+  workflow_dispatch:
+    inputs:
+      what:
+        description: '무엇을 할까요?'
+        type: choice
+        options:
+          - 시험 알림 보내기
+          - 오늘 보낼 알림 확인하기
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - run: node scripts/send-due.mjs
+        env:
+          PUSH_SECRET: ${{ secrets.PUSH_SECRET }}
+          APP_URL: ${{ vars.APP_URL }}
+          SLOT: >-
+            ${{ github.event.schedule == '17 10 * * *' && 'eve'
+            || github.event.schedule == '17 13 * * *' && 'after'
+            || github.event.schedule == '17 14 * * *' && 'anniversary'
+            || inputs.what == '시험 알림 보내기' && 'test'
+            || 'check' }}

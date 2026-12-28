@@ -46,6 +46,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          // 휴대폰 알림을 받아서 보여주는 부분(public/push-sw.js)
+          importScripts: ['/push-sw.js'],
+          globIgnores: ['**/push-sw.js', '**/badge-96x96.png'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],

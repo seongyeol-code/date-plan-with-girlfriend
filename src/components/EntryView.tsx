@@ -25,13 +25,15 @@ interface Props {
   onLikeComment: (comment: EntryComment) => Promise<void>;
   onDeleteComment: (id: string) => Promise<void>;
   onConnect: () => void;
+  /** 댓글 알림을 눌러서 열었으면 댓글이 보이게 내려간다. */
+  toComments: boolean;
   loadPhoto: LoadPhoto;
   photoVersion: number;
   onBack: () => void;
 }
 
 export function EntryView(props: Props) {
-  const { entry, onEdit, uid, partnerName, status, feedback, onSeen, loadPhoto, photoVersion, onBack } = props;
+  const { entry, onEdit, uid, partnerName, status, feedback, onSeen, toComments, loadPhoto, photoVersion, onBack } = props;
   const places = entry.places.join(' → ');
   const { newsAtMs } = feedback;
   const commentInput = useRef<HTMLTextAreaElement>(null);
@@ -39,6 +41,10 @@ export function EntryView(props: Props) {
   useEffect(() => {
     if (newsAtMs > 0) onSeen(entry.id, newsAtMs);
   }, [entry.id, newsAtMs, onSeen]);
+  const talk = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (toComments && talking) talk.current?.scrollIntoView({ block: 'start' });
+  }, [toComments, talking]);
 
   return (
     <article className={`flex flex-col gap-5 max-w-[480px] mx-auto md:pb-6 ${talking ? 'pb-40' : 'pb-6'}`}>
@@ -74,7 +80,7 @@ export function EntryView(props: Props) {
       {entry.memo && <p className="p-[18px] rounded-3xl bg-white border border-line text-[17px] leading-7 whitespace-pre-wrap">{entry.memo}</p>}
       {places !== entry.title && <p className="text-[15px] leading-[23px] text-mocha">{places}</p>}
 
-      <section aria-label="좋아요와 댓글" className="flex flex-col gap-4 pt-3 border-t border-line">
+      <section ref={talk} aria-label="좋아요와 댓글" className="flex flex-col gap-4 pt-3 border-t border-line">
         {talking ? (
           <>
             <ReactionBar

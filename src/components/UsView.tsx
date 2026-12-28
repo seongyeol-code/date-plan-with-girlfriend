@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ChevronRight, Heart, MessageCircle, Plus } from 'lucide-react';
+import { Bell, ChevronRight, Heart, MessageCircle, Plus } from 'lucide-react';
 import type { CoupleStatus } from '../hooks/useCouple';
+import type { Push } from '../hooks/usePush';
 import type { Route } from '../hooks/useRoute';
 import type { DatePlan, DiaryEntry } from '../types';
 import { ddayLabel, daysTogether, isIsoDate, planDateLabel, shortDate, upcomingAnniversaries } from '../utils/dates';
@@ -28,6 +29,7 @@ interface Props {
   feedbackOf: (entryId: string) => EntryFeedback;
   /** 상대가 새로 남긴 이모지나 댓글이 있는지 */
   isNew: (entryId: string) => boolean;
+  push: Push;
   go: (route: Route) => void;
 }
 
@@ -41,7 +43,7 @@ const CONNECT_LABEL: Record<CoupleStatus, string> = {
 };
 
 export function UsView(props: Props) {
-  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, feedbackOf, isNew, go } = props;
+  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, feedbackOf, isNew, push, go } = props;
   const [editingMet, setEditingMet] = useState(false);
   const [met, setMet] = useState(firstMetDate);
   const [next, ...later] = plans;
@@ -54,12 +56,46 @@ export function UsView(props: Props) {
 
   return (
     <div className="flex flex-col gap-6">
-      <header className="flex items-center justify-between">
-        <h1 className="text-[32px] leading-10">{withAnd(partnerName || '두빈')} 나</h1>
-        <button type="button" onClick={uid ? () => go({ view: 'connect', id: 'start' }) : onAuth} className={`${button.pill} shrink-0`}>
-          {uid ? CONNECT_LABEL[coupleStatus] : 'Google 로그인'}
-        </button>
+      <header className="flex items-center justify-between gap-3">
+        <h1 className="min-w-0 text-[32px] leading-10 wrap-anywhere">{withAnd(partnerName || '두빈')} 나</h1>
+        <div className="flex items-center gap-2 shrink-0">
+          {coupleStatus === 'active' && (
+            <button
+              type="button"
+              onClick={() => go({ view: 'alerts' })}
+              aria-label="알림 설정"
+              className="grid place-items-center size-11 rounded-full border border-line bg-white hover:bg-soft transition-colors"
+            >
+              <Bell aria-hidden="true" className="size-6" strokeWidth={1.8} />
+            </button>
+          )}
+          <button type="button" onClick={uid ? () => go({ view: 'connect', id: 'start' }) : onAuth} className={button.pill}>
+            {uid ? CONNECT_LABEL[coupleStatus] : 'Google 로그인'}
+          </button>
+        </div>
       </header>
+
+      {push.inviting && (
+        <section aria-labelledby="alerts-title" className="flex flex-col gap-3.5 p-[18px] rounded-3xl border border-line bg-white">
+          <div className="flex items-center gap-3.5">
+            <img src="/pwa-192x192.png" alt="" className="size-15 rounded-2xl shrink-0" />
+            <div className="flex flex-col gap-1">
+              <h2 id="alerts-title" className="font-title text-[21px] leading-7">
+                {partnerName} 소식, 바로 알려줄까요?
+              </h2>
+              <p className="text-[15px] leading-[23px] text-mocha">댓글이 달리거나 데이트 전날이면 앱을 닫아 둬도 알려줘요.</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button type="button" disabled={push.busy} onClick={push.later} className={button.soft}>
+              나중에
+            </button>
+            <button type="button" disabled={push.busy} onClick={push.turnOn} className={`${button.primary} min-h-12! rounded-2xl! text-base!`}>
+              {push.busy ? '켜는 중' : '알림 켜기'}
+            </button>
+          </div>
+        </section>
+      )}
 
       <div className="grid gap-6 md:grid-cols-2 md:items-start">
         {next ? (

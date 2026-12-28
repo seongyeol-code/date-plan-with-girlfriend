@@ -11,6 +11,7 @@ import {
   fetchInvite,
   fetchPlans,
   moveSharedPlan,
+  renameMember,
   saveSharedPlan,
   setSharedFirstMet,
   watchCouple,
@@ -20,6 +21,7 @@ import {
   type Invite,
 } from '../services/coupleService';
 import { watchDiary } from '../services/diaryService';
+import { announce } from '../services/pushService';
 import { withTimeout } from '../utils/async';
 import { isInviteCode } from '../utils/couple';
 import { addPlan as addToPlanner } from '../utils/planner';
@@ -45,6 +47,8 @@ export function useCouple({ user, authReady, ready, planner, updatePlanner }: Op
   const [status, setStatus] = useState<CoupleStatus>('loading');
   const [couple, setCouple] = useState<Couple | null>(null);
   const [sharedPlans, setSharedPlans] = useState<DatePlan[]>(NO_PLANS);
+  /** 함께 쓰는 일정을 서버에서 다 받았는지 */
+  const [plansLoaded, setPlansLoaded] = useState(false);
   const [partnerEntries, setPartnerEntries] = useState<DiaryEntry[]>(NO_ENTRIES);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -135,12 +139,20 @@ export function useCouple({ user, authReady, ready, planner, updatePlanner }: Op
   useEffect(() => {
     if (!active || !coupleId || !partnerId) return;
     moveFailed.current = false;
-    const stopPlans = watchPlans(coupleId, setSharedPlans, () => setNotice('함께 쓰는 일정을 불러오지 못했어요.'));
+    const stopPlans = watchPlans(
+      coupleId,
+      (next, sure) => {
+        setSharedPlans(next);
+        setPlansLoaded(sure);
+      },
+      () => setNotice('함께 쓰는 일정을 불러오지 못했어요.'),
+    );
     const stopDiary = watchDiary(partnerId, setPartnerEntries, () => setNotice('상대가 남긴 기록을 불러오지 못했어요.'));
     return () => {
       stopPlans();
       stopDiary();
       setSharedPlans(NO_PLANS);
+      setPlansLoaded(false);
       setPartnerEntries(NO_ENTRIES);
     };
   }, [active, coupleId, partnerId]);
@@ -193,11 +205,14 @@ export function useCouple({ user, authReady, ready, planner, updatePlanner }: Op
       updatePlanner((s) => addToPlanner(s, plan));
       return;
     }
-    withTimeout(saveSharedPlan(coupleId, uid, plan)).catch(() => {
-      moveFailed.current = true;
-      updatePlanner((s) => addToPlanner(s, plan));
-      setNotice(PLAN_NOTICE);
-    });
+    withTimeout(saveSharedPlan(coupleId, uid, plan)).then(
+      () => announce(coupleId, 'plans', plan.id),
+      () => {
+        moveFailed.current = true;
+        updatePlanner((s) => addToPlanner(s, plan));
+        setNotice(PLAN_NOTICE);
+      },
+    );
   }
 
   function movePlan(id: string, date: string): void {
@@ -262,6 +277,20 @@ export function useCouple({ user, authReady, ready, planner, updatePlanner }: Op
     [uid],
   );
 
+  const rename = useCallback(
+    async (name: string) => {
+      if (!uid || !couple || couple.status !== 'active') return;
+      await withTimeout(renameMember(couple.id, uid, name)).catch((error: { code?: string }) => {
+        throw new Error(
+          error.code === 'permission-denied'
+            ? '아직 이름을 바꿀 수 없어요. 앱의 보안 규칙(firestore.rules)을 배포하면 바로 바꿀 수 있어요.'
+            : '이름을 바꾸지 못했어요. 인터넷 연결을 확인하고 다시 눌러주세요.',
+        );
+      });
+    },
+    [uid, couple],
+  );
+
   /** 기다리는 초대를 취소하거나, 이어진 연결을 끊는다. */
   const leave = useCallback(async () => {
     if (!couple) return;
@@ -275,9 +304,11 @@ export function useCouple({ user, authReady, ready, planner, updatePlanner }: Op
     status,
     couple,
     partnerId,
+    myName: (active && couple.names[uid]) || '',
     partnerName: (partnerId && couple?.names[partnerId]) || '',
     partnerEntries,
     plans,
+    plansLoaded,
     firstMetDate: active ? couple.firstMetDate : planner.firstMetDate,
     notice,
     dismissNotice: () => setNotice(null),
@@ -288,6 +319,7 @@ export function useCouple({ user, authReady, ready, planner, updatePlanner }: Op
     invite,
     findInvite,
     accept,
+    rename,
     leave,
   };
 }
