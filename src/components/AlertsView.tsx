@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { WEATHER_REGIONS } from '../data/courses';
 import type { Push, PushStatus } from '../hooks/usePush';
+import { PushError } from '../services/pushService';
 import { withSubject } from '../utils/couple';
 import type { PushPrefs } from '../utils/push';
 import { detectInstallPlatform } from '../utils/pwa';
@@ -59,7 +60,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 export function AlertsView({ push, partnerName, onConnect, onBack }: Props) {
   const { status, prefs, region } = push;
-  const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
+  const [message, setMessage] = useState<{ text: string; bad: boolean; why?: string } | null>(null);
   const partner = partnerName || '상대';
   const [testing, setTesting] = useState(false);
 
@@ -78,8 +79,8 @@ export function AlertsView({ push, partnerName, onConnect, onBack }: Props) {
     try {
       await push.test();
       setMessage({ text: '보냈어요. 잠시 뒤 알림이 와요.', bad: false });
-    } catch {
-      setMessage({ text: '보내지 못했어요. 알림을 껐다가 다시 켜고 눌러주세요.', bad: true });
+    } catch (error) {
+      setMessage({ text: '보내지 못했어요. 알림을 껐다가 다시 켜고 눌러주세요.', bad: true, why: error instanceof PushError ? error.why : '' });
     } finally {
       setTesting(false);
     }
@@ -189,6 +190,7 @@ export function AlertsView({ push, partnerName, onConnect, onBack }: Props) {
               className={`px-4 py-3 rounded-2xl text-[15px] leading-[22px] ${message.bad ? 'bg-blush text-rosewood' : 'bg-soft'}`}
             >
               {message.text}
+              {message.why && <span className="block mt-1 text-sm leading-5 wrap-anywhere">이유: {message.why}</span>}
             </p>
           )}
         </>

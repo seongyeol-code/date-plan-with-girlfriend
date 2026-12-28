@@ -39,6 +39,7 @@ async function call(name, date, dry) {
       const body = await response.json().catch(() => null);
       if (response.ok && typeof body?.due === 'number') return body;
       problem = WHY[body?.error] ?? `앱이 ${response.status}로 답했어요. APP_URL이 앱 주소가 맞는지 확인해주세요.`;
+      if (body?.why) problem += ` (${body.why})`;
       // 설정이 잘못된 것은 다시 해도 같다.
       if (WHY[body?.error] || response.status < 500) throw Object.assign(new Error(problem), { final: true });
     } catch (error) {
@@ -57,9 +58,10 @@ async function main() {
   }
   const now = Date.now();
   if (slot === 'test') {
-    const { due, sent } = await call('test', dayOf(now + 9 * HOUR), false);
+    const { due, sent, why } = await call('test', dayOf(now + 9 * HOUR), false);
     if (due === 0) console.log('알림을 켠 휴대폰이 아직 없어요. 앱의 우리 탭에서 알림을 켜주세요.');
     else console.log(`휴대폰 ${due}대 중 ${sent}대에 시험 알림을 보냈어요.`);
+    if (why) console.log(`::warning::보내지 못한 이유: ${why}`);
     return;
   }
   if (slot === 'check') {
@@ -88,7 +90,8 @@ async function main() {
     console.log(`${label}: 보낼 알림 ${due}개. ${Math.ceil(wait / 60_000)}분 기다렸다가 보내요.`);
     await sleep(wait);
   }
-  const { sent, already } = await call(slot, date, false);
+  const { sent, already, why } = await call(slot, date, false);
+  if (why) console.log(`::warning::보내지 못한 이유: ${why}`);
   console.log(already ? `${label}: 먼저 깨어난 실행이 이미 보냈어요.` : `${label}: ${sent}개를 보냈어요.`);
 }
 

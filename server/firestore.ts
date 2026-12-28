@@ -1,6 +1,7 @@
 /**
- * Firestore REST API를 부르는 작은 도구. 관리자 권한을 쓰지 않는다.
+ * Firestore REST API를 부르는 작은 도구.
  * 사용자가 보낸 로그인 토큰을 그대로 넘기므로, 무엇을 읽고 쓸 수 있는지는 firestore.rules가 정한다.
+ * 로그인한 사람이 없는 예약 실행만, 규칙으로 읽지 못했을 때 이 서버(Cloud Run)에 주어진 계정으로 한 번 더 해본다.
  */
 export type Plain = null | boolean | number | string | Plain[] | { [key: string]: Plain };
 export type Fields = { [key: string]: Plain };
@@ -25,10 +26,15 @@ interface RawDoc {
 }
 
 export class FirestoreError extends Error {
-  constructor(readonly status: number) {
-    super(`Firestore ${status}`);
+  constructor(
+    readonly status: number,
+    detail = '',
+  ) {
+    super(`Firestore ${status} ${detail}`.trim());
   }
 }
+
+const SERVER_TOKEN = 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token';
 
 function encode(value: Plain): Value {
   if (value === null) return { nullValue: null };
@@ -63,14 +69,32 @@ export function firestore(projectId: string, databaseId: string, fetcher: typeof
   const base = 'https://firestore.googleapis.com/v1';
   const at = (path: string) => `${base}/${root}/${path.split('/').map(encodeURIComponent).join('/')}`;
 
+  let server: { token: string; until: number } | null = null;
+  /** Cloud Run이 이 서버에 준 계정의 토큰. 다른 곳에서 돌면 null */
+  async function serverToken(): Promise<string | null> {
+    if (server && server.until > Date.now()) return server.token;
+    const response = await fetcher(SERVER_TOKEN, { headers: { 'metadata-flavor': 'Google' }, signal: AbortSignal.timeout(2_000) }).catch(() => null);
+    const { access_token: token, expires_in: seconds } = ((await response?.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    if (!response?.ok || typeof token !== 'string') return null;
+    server = { token, until: Date.now() + (Number(seconds) || 0) * 1_000 - 60_000 };
+    return token;
+  }
+
   async function call(url: string, token: string | null, init: RequestInit = {}): Promise<Response> {
-    const response = await fetcher(url, {
-      ...init,
-      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!response.ok && response.status !== 404) throw new FirestoreError(response.status);
-    return response;
+    const send = (bearer: string | null) =>
+      fetcher(url, {
+        ...init,
+        headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+        signal: AbortSignal.timeout(8_000),
+      });
+    let response = await send(token);
+    if (!token && (response.status === 401 || response.status === 403)) {
+      const own = await serverToken();
+      if (own) response = await send(own);
+    }
+    if (response.ok || response.status === 404) return response;
+    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+    throw new FirestoreError(response.status, body?.error?.message);
   }
 
   return {
