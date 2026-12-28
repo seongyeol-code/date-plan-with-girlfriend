@@ -1,6 +1,6 @@
 /**
- * 시간 맞춰 보내는 알림. .github/workflows/push.yml이 하루 세 번 실행한다.
- * GitHub의 예약은 몇 분에서 수십 분씩 늦을 수 있어서, 43분 일찍 깨어나 보낼 것이 있을 때만 정각까지 기다린다.
+ * 시간 맞춰 보내는 알림. .github/workflows/push.yml이 저녁마다 실행한다.
+ * GitHub의 예약은 몇 분에서 수십 분씩 늦을 수 있어서, 일찍 깨어나 보낼 것이 있을 때만 정각까지 기다린다.
  */
 import { createHmac } from 'node:crypto';
 
@@ -88,8 +88,8 @@ async function main() {
     console.log(`${label}: 보낼 알림 ${due}개. ${Math.ceil(wait / 60_000)}분 기다렸다가 보내요.`);
     await sleep(wait);
   }
-  const { sent } = await call(slot, date, false);
-  console.log(`${label}: ${sent}개를 보냈어요.`);
+  const { sent, already } = await call(slot, date, false);
+  console.log(already ? `${label}: 먼저 깨어난 실행이 이미 보냈어요.` : `${label}: ${sent}개를 보냈어요.`);
 }
 
 main().catch((error) => {

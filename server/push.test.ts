@@ -248,6 +248,8 @@ test('시간 맞춰 오는 알림: 전날은 사는 곳 날씨로, 기록한 날
   assert.equal((await run('eve', '2027-01-01')).sent, 2);
   assert.deepEqual(asked.sort(), ['seongnam 2027-01-02', 'yeongdeungpo 2027-01-02']);
   assert.deepEqual(sent.map((s) => [s.endpoint, s.message.body]).sort(), [[endpointOf('me'), '일찍 자고 내일 보삼😴'], [endpointOf('phone'), '2°니까 따뜻하게 입으삼']]);
+  assert.equal((await run('eve', '2027-01-01')).sent, 0); // 두 번 깨워도 한 번만 간다
+  assert.equal(sent.length, 2);
   assert.equal((await run('eve', '2027-01-02')).due, 0);
 
   assert.equal((await run('after', '2027-01-02', { dry: true })).due, 3);

@@ -155,6 +155,8 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
   const devicesAt = keys ? `pushRooms/${keys.room}/devices` : '';
   const schedulesAt = keys ? `pushRooms/${keys.room}/schedules` : '';
 
+  /** 이미 보낸 예약 실행. 같은 날 두 번 불려도 알림은 한 번만 간다. */
+  const done = new Set<string>();
   const recent = new Map<string, { from: number; count: number }>();
   function countCall(uid: string): void {
     const at = now();
@@ -353,6 +355,12 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
         }
       }
       if (req.body.dry === true) return { due: jobs.length };
+      const mark = `${slot}|${date}`;
+      if (slot !== 'test') {
+        if (done.has(mark)) return { due: jobs.length, sent: 0, already: true };
+        if (done.size > 100) done.clear();
+        done.add(mark);
+      }
       const ready = await Promise.all(jobs.map(async ({ to, ttl, message }) => ({ to, ttl, message: await message() })));
       return { due: jobs.length, sent: await sendAll(ready) };
     }),
