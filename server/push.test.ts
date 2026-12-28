@@ -15,7 +15,6 @@ import { isPushEndpoint, pushRouter, webPushSender, type SendResult } from './pu
 
 const rules = fs.readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
 const SECRET = 'test-secret-that-is-long-enough-0123456789';
-const room = keysFrom(SECRET).room;
 const who = (uid: string): Auth => ({ uid, token: { email_verified: true } });
 const tokenOf = (uid: string) => ['x', Buffer.from(JSON.stringify({ sub: uid })).toString('base64url'), 'y'].join('.');
 
@@ -24,8 +23,8 @@ let sent: { endpoint: string; message: PushMessage; ttl: number }[] = [];
 let answer: (endpoint: string) => SendResult = () => 'sent';
 let asked: string[] = [];
 let clock = Date.parse('2027-01-01T11:00:00Z');
-/** 로그인 없는 요청을 막는 저장소를 흉내 낸다. 서버 계정이 있으면 그것으로는 읽힌다. */
-let anonymous: 'open' | 'closed' | 'server-account' = 'open';
+/** 서버 계정: 규칙과 상관없이 읽는다. none은 Cloud Run 밖, denied는 계정은 있지만 권한이 없는 경우 */
+let account: 'works' | 'none' | 'denied' = 'works';
 
 /** Firestore REST를 규칙 시험용 해석기로 대신한다. 규칙이 막는 것은 여기서도 막힌다. */
 const encode = (v: Json): unknown => {
@@ -46,19 +45,30 @@ const decode = (v: Record<string, never>): Json => {
 const fakeFetch = (async (input: string, init: RequestInit = {}) => {
   const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status });
   if (input.startsWith('http://metadata.google.internal/')) {
-    if (anonymous !== 'server-account') throw new Error('not on Cloud Run');
+    if (account === 'none') throw new Error('not on Cloud Run');
     assert.equal(new Headers(init.headers).get('metadata-flavor'), 'Google');
-    return reply(200, { access_token: 'server', expires_in: 3_600 });
+    return reply(200, { access_token: 'server', expires_in: 0 });
   }
-  const given = /^Bearer (.+)$/.exec(new Headers(init.headers).get('authorization') ?? '')?.[1];
-  const bearer = given === 'server' ? undefined : given;
-  if (!given && anonymous !== 'open') return reply(403, { error: { message: `Missing or insufficient permissions. ${room}` } });
-  const auth = bearer ? who(JSON.parse(Buffer.from(bearer.split('.')[1], 'base64url').toString()).sub) : null;
+  const bearer = /^Bearer (.+)$/.exec(new Headers(init.headers).get('authorization') ?? '')?.[1];
+  assert.ok(bearer, '로그인 없는 요청은 보내지 않는다');
+  const admin = bearer === 'server';
+  if (admin && account === 'denied') return reply(403, { error: { message: 'Missing or insufficient permissions.' } });
+  const auth = admin ? null : who(JSON.parse(Buffer.from(bearer.split('.')[1], 'base64url').toString()).sub);
   const url = new URL(input);
   const path = decodeURIComponent(url.pathname.split('/documents')[1]).replace(/^\//, '');
   const raw = (id: string, data: Doc) => ({ name: `projects/p/databases/d/documents/x/${id}`, fields: (encode(data) as { mapValue: { fields: object } }).mapValue.fields });
   db.now = clock;
   try {
+    if (path.endsWith(':runQuery')) {
+      const { from, where, limit } = JSON.parse(String(init.body)).structuredQuery;
+      const collection = [path.slice(0, -':runQuery'.length), from[0].collectionId].filter(Boolean).join('/');
+      const filter: Doc = where ? { [where.fieldFilter.field.fieldPath]: decode(where.fieldFilter.value) } : {};
+      const inside = [...db.docs].filter(([k]) => k.startsWith(`${collection}/`) && !k.slice(collection.length + 1).includes('/'));
+      const docs = admin
+        ? inside.map(([k, data]) => ({ id: k.split('/').pop() as string, data })).filter(({ data }) => Object.entries(filter).every(([k, v]) => data[k] === v))
+        : db.list(auth, collection, filter);
+      return reply(200, docs.length > 0 ? docs.slice(0, limit).map((d) => ({ document: raw(d.id, d.data), readTime: 'x' })) : [{ readTime: 'x' }]);
+    }
     if (init.method === 'POST') {
       const [write] = JSON.parse(String(init.body)).writes;
       const data = decode({ mapValue: { fields: write.update.fields } } as never) as Doc;
@@ -67,10 +77,10 @@ const fakeFetch = (async (input: string, init: RequestInit = {}) => {
       return reply(200);
     }
     if (init.method === 'DELETE') {
-      db.commit(auth, [{ type: 'delete', path }]);
+      if (admin) db.docs.delete(path);
+      else db.commit(auth, [{ type: 'delete', path }]);
       return reply(200);
     }
-    if (path.split('/').length % 2 === 1) return reply(200, { documents: db.list(auth, path).map((d) => raw(d.id, d.data)) });
     const found = db.get(auth, path);
     return found ? reply(200, raw(path.split('/').pop() as string, found)) : reply(404);
   } catch (error) {
@@ -108,7 +118,7 @@ const off = await start(undefined);
 async function post(path: string, uid: string | null, body: object, root = base) {
   const headers = { 'content-type': 'application/json', connection: 'close', ...(uid ? { authorization: `Bearer ${tokenOf(uid)}` } : {}) };
   const response = await fetch(`${root}/${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
-  return { status: response.status, ...((await response.json()) as { sent?: number; due?: number; error?: string; why?: string }) };
+  return { status: response.status, ...((await response.json()) as { sent?: number; due?: number; error?: string; why?: string; timed?: string }) };
 }
 
 const endpointOf = (name: string) => `https://fcm.googleapis.com/fcm/send/${name}`;
@@ -130,7 +140,7 @@ beforeEach(() => {
   sent = [];
   asked = [];
   answer = () => 'sent';
-  anonymous = 'open';
+  account = 'works';
   // 한 사람이 1분에 부를 수 있는 횟수에 걸리지 않게 시험마다 시간을 띄운다.
   clock += 10 * 60_000;
   db = new FirestoreSimulator(rules, clock);
@@ -144,14 +154,14 @@ beforeEach(() => {
   const couple = { members: ['me', 'dubin'], names: { me: '덩열', dubin: '두빈' }, status: 'active', inviteCode: 'ABCD2345', firstMetDate: '2025-08-20', createdAt: { __ts: 0 }, updatedAt: { __ts: 0 } };
   db.docs.set('couples/c1', couple);
   for (const uid of ['me', 'dubin']) db.docs.set(`users/${uid}/couple/main`, { ownerId: uid, coupleId: 'c1', updatedAt: { __ts: 0 } });
+  db.docs.set('couples/old', { ...couple, status: 'ended', firstMetDate: '2025-08-20' });
   db.docs.set('couples/c2', { ...couple, members: ['other', 'x'], names: { other: '남', x: '남' } });
 });
 
 test('열쇠: 같은 비밀 값에서 늘 같은 열쇠가 나오고, 실제로 서명할 수 있다', () => {
   const a = keysFrom(SECRET);
   assert.deepEqual(a, keysFrom(SECRET));
-  assert.notEqual(a.room, keysFrom(`${SECRET}!`).room);
-  assert.match(a.room, /^[0-9a-f]{64}$/);
+  assert.notEqual(a.publicKey, keysFrom(`${SECRET}!`).publicKey);
   assert.equal(Buffer.from(a.publicKey, 'base64url').length, 65);
   assert.equal(Buffer.from(a.privateKey, 'base64url').length, 32);
   assert.ok(webpush.getVapidHeaders('https://fcm.googleapis.com', 'https://example.com', a.publicKey, a.privateKey, 'aes128gcm').Authorization);
@@ -162,12 +172,11 @@ test('PUSH_SECRET이 없으면 앱은 그대로이고 알림만 준비 중이라
   assert.equal((await post('notify', 'me', { coupleId: 'c1', kind: 'comments', id: 'x' }, off)).error, 'unset');
   const { key } = (await (await fetch(`${base}/key`)).json()) as { key: string };
   assert.equal(key, keysFrom(SECRET).publicKey);
-  assert.ok(!key.includes(room));
 });
 
 test('기기 등록: 이어진 두 사람만, 자기 이름으로만 한다', async () => {
   assert.equal((await post('device', 'me', device('a'))).status, 200);
-  const saved = db.docs.get(`pushRooms/${room}/devices/${deviceIdOf(endpointOf('a'))}`);
+  const saved = db.docs.get(`couples/c1/pushDevices/${deviceIdOf(endpointOf('a'))}`);
   assert.equal(saved?.ownerId, 'me');
   assert.equal((await post('device', null, device('b'))).status, 401);
   assert.equal((await post('device', 'other', device('b'))).status, 403);
@@ -175,7 +184,7 @@ test('기기 등록: 이어진 두 사람만, 자기 이름으로만 한다', as
   assert.equal((await post('device', 'me', device('b', { coupleId: '../x' }))).status, 400);
   assert.equal((await post('device', 'me', device('b', { region: 'busan' }))).status, 400);
   assert.equal((await post('device', 'me', { ...device('b'), subscription: { endpoint: 'https://10.0.0.1/x', keys: {} } })).status, 400);
-  assert.equal([...db.docs.keys()].filter((k) => k.includes('/devices/')).length, 1);
+  assert.equal([...db.docs.keys()].filter((k) => k.includes('/pushDevices/')).length, 1);
   db.docs.set('couples/c1', { ...(db.docs.get('couples/c1') as Doc), status: 'ended' });
   assert.equal((await post('device', 'me', device('b'))).status, 403);
 });
@@ -245,27 +254,34 @@ test('끈 종류는 보내지 않고, 사라진 기기는 목록에서 뺀다', 
   assert.equal((await post('notify', 'me', { coupleId: 'c1', kind: 'comments', id: 'm1' })).sent, 0);
   assert.deepEqual(sent.map((s) => s.endpoint), [endpointOf('gone')]);
   assert.deepEqual([...db.docs.values()].filter((d) => 'endpoint' in d).map((d) => d.endpoint), [endpointOf('quiet')]);
-  await post('off', null, { endpoint: endpointOf('quiet') });
-  assert.equal([...db.docs.keys()].filter((k) => k.includes('/devices/')).length, 0);
+  assert.equal((await post('off', 'other', { coupleId: 'c1', endpoint: endpointOf('quiet') })).status, 403);
+  await post('off', 'dubin', { coupleId: 'c1', endpoint: endpointOf('quiet') });
+  assert.equal([...db.docs.keys()].filter((k) => k.includes('/pushDevices/')).length, 0);
+});
+
+const plan = (date: string): Doc => ({
+  courseId: 'c', date, title: '서촌 전시', regionGroup: '서울', areaName: '서촌', setting: 'indoor', photoKey: 'seochon', duration: '', tip: '', stops: [], createdBy: 'me', updatedAt: SERVER_TIME,
 });
 
 test('시간 맞춰 오는 알림: 전날은 사는 곳 날씨로, 기록한 날은 건너뛴다', async () => {
   await post('device', 'me', device('me'));
   await post('device', 'dubin', device('phone', { region: 'seongnam' }));
   await post('device', 'dubin', device('tablet', { region: 'seongnam', prefs: { ...DEFAULT_PREFS, eve: false } }));
-  await post('schedule', 'me', { coupleId: 'c1', plans: [{ id: 'p1', date: '2027-01-02' }], firstMetDate: '2025-08-20', recorded: [] });
+  put('me', 'couples/c1/plans/p1', plan('2027-01-02'));
 
   assert.equal((await run('eve', '2027-01-01', { dry: true })).due, 2);
   assert.equal(sent.length + asked.length, 0);
   assert.equal((await run('eve', '2027-01-01')).sent, 2);
   assert.deepEqual(asked.sort(), ['seongnam 2027-01-02', 'yeongdeungpo 2027-01-02']);
   assert.deepEqual(sent.map((s) => [s.endpoint, s.message.body]).sort(), [[endpointOf('me'), '일찍 자고 내일 보삼😴'], [endpointOf('phone'), '2°니까 따뜻하게 입으삼']]);
+  assert.ok(sent.every((s) => s.message.url === '#/plan/p1'));
   assert.equal((await run('eve', '2027-01-01')).sent, 0); // 두 번 깨워도 한 번만 간다
   assert.equal(sent.length, 2);
   assert.equal((await run('eve', '2027-01-02')).due, 0);
 
   assert.equal((await run('after', '2027-01-02', { dry: true })).due, 3);
-  await post('schedule', 'dubin', { coupleId: 'c1', plans: [{ id: 'p1', date: '2027-01-02' }], firstMetDate: '2025-08-20', recorded: ['2027-01-02'] });
+  const entry = db.docs.get('users/dubin/diaryEntries/d1') as Doc;
+  db.docs.set('users/dubin/diaryEntries/d2', { ...entry, visitedDate: '2027-01-02' });
   assert.equal((await run('after', '2027-01-02')).due, 0);
 
   sent = [];
@@ -286,13 +302,16 @@ test('예약 실행은 서명이 맞아야 하고, 지난 서명은 다시 쓸 �
   assert.equal((await post('run', null, { slot: 'eve', date: '2027-01-01', at, sig })).status, 401);
 });
 
-test('연결을 끊으면 두 휴대폰과 일정이 모두 빠진다', async () => {
+test('연결을 끊으면 휴대폰이 목록에 남아 있어도 보내지 않는다', async () => {
   await post('device', 'me', device('me'));
   await post('device', 'dubin', device('phone'));
-  await post('schedule', 'me', { coupleId: 'c1', plans: [], firstMetDate: '', recorded: [] });
-  assert.equal((await post('leave', 'other', { coupleId: 'c1' })).status, 403);
-  assert.equal((await post('leave', 'me', { coupleId: 'c1' })).status, 200);
-  assert.equal([...db.docs.keys()].filter((k) => k.startsWith('pushRooms/')).length, 0);
+  put('me', 'couples/c1/plans/p1', plan('2027-03-02'));
+  put('me', 'couples/c1/comments/m1', comment('me', 'dubin'));
+  db.docs.set('couples/c1', { ...(db.docs.get('couples/c1') as Doc), status: 'ended' });
+  assert.equal((await post('notify', 'me', { coupleId: 'c1', kind: 'comments', id: 'm1' })).status, 403);
+  assert.equal((await run('eve', '2027-03-01')).due, 0);
+  assert.equal((await run('test', '2027-03-01')).due, 0);
+  assert.equal(sent.length, 0);
 });
 
 test('시험 알림은 내 기기 하나에만 간다', async () => {
@@ -309,25 +328,22 @@ test('보내지 못하면 이유를 알려주고, 서버만 아는 주소는 이
   const failed = await post('test', 'me', { coupleId: 'c1', endpoint: endpointOf('me') });
   assert.deepEqual([failed.error, failed.why], ['not-sent', 'fcm.googleapis.com 403 wrong key']);
   assert.deepEqual([(await run('test', '2027-01-01')).sent, (await run('test', '2027-01-01')).why], [0, 'fcm.googleapis.com 403 wrong key']);
-  anonymous = 'closed';
+  account = 'denied';
   const denied = await run('test', '2027-01-01');
-  assert.equal(denied.error, 'denied');
-  assert.match(denied.why ?? '', /^Firestore 403 Missing or insufficient permissions/);
-  assert.ok(!denied.why?.includes(room));
+  assert.deepEqual([denied.error, denied.why], ['denied', 'Firestore 403 Missing or insufficient permissions.']);
 });
 
-test('로그인 없는 읽기가 막혀 있어도 바로 오는 알림은 가고, 예약 실행은 서버 계정으로 읽는다', async () => {
+test('서버 계정이 없어도 바로 오는 알림은 가고, 시험할 때 시간 맞춰 오는 알림의 상태를 알려준다', async () => {
   await post('device', 'me', device('me'));
   await post('device', 'dubin', device('phone'));
-  await post('schedule', 'me', { coupleId: 'c1', plans: [{ id: 'p1', date: '2027-02-02' }], firstMetDate: '', recorded: [] });
-  anonymous = 'closed';
-  assert.equal((await post('test', 'me', { coupleId: 'c1', endpoint: endpointOf('me') })).sent, 1);
+  const check = () => post('test', 'me', { coupleId: 'c1', endpoint: endpointOf('me') });
+  assert.deepEqual(await check(), { status: 200, sent: 1 });
+  account = 'denied';
+  assert.deepEqual(await check(), { status: 200, sent: 1, timed: 'Firestore 403 Missing or insufficient permissions.' });
+  account = 'none';
+  assert.deepEqual(await check(), { status: 200, sent: 1, timed: 'Firestore 403 no server account' });
   put('me', 'couples/c1/comments/m1', comment('me', 'dubin'));
   assert.equal((await post('notify', 'me', { coupleId: 'c1', kind: 'comments', id: 'm1' })).sent, 1);
-  anonymous = 'server-account';
-  assert.equal((await run('eve', '2027-02-01')).sent, 2);
-  anonymous = 'closed';
-  assert.equal((await post('leave', 'me', { coupleId: 'c1' })).status, 200);
 });
 
 test('실제로 보내는 내용을 휴대폰이 풀 수 있고, 서명이 맞다', async () => {

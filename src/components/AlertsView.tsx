@@ -77,8 +77,12 @@ export function AlertsView({ push, partnerName, onConnect, onBack }: Props) {
     setTesting(true);
     setMessage(null);
     try {
-      await push.test();
-      setMessage({ text: '보냈어요. 잠시 뒤 알림이 와요.', bad: false });
+      const timed = await push.test();
+      setMessage({
+        text: timed ? '보냈어요. 다만 데이트 전날, 다녀온 날, 기념일 알림은 아직 보낼 수 없어요.' : '보냈어요. 잠시 뒤 알림이 와요.',
+        bad: false,
+        why: timed,
+      });
     } catch (error) {
       setMessage({ text: '보내지 못했어요. 알림을 껐다가 다시 켜고 눌러주세요.', bad: true, why: error instanceof PushError ? error.why : '' });
     } finally {

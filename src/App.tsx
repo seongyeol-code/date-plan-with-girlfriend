@@ -109,11 +109,6 @@ function AppShell() {
     myName: couple.myName,
     coupleStatus: couple.status,
     coupleId: couple.couple?.id ?? null,
-    today,
-    ready: couple.plansLoaded && !data.loading,
-    plans: couple.plans,
-    entries: allEntries,
-    firstMetDate: couple.firstMetDate,
   });
 
   // 앱이 열려 있을 때 알림을 누르면 새로 열지 않고 그 화면으로 옮긴다. (public/push-sw.js)
@@ -253,10 +248,7 @@ function AppShell() {
             onFindInvite={couple.findInvite}
             onAccept={couple.accept}
             onRename={couple.rename}
-            onLeave={async () => {
-              await push.leave();
-              await couple.leave();
-            }}
+            onLeave={couple.leave}
             onBack={() => back({ view: 'us' })}
           />
         );

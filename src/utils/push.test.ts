@@ -4,7 +4,7 @@ import { upcomingAnniversaries } from './dates';
 import { addDays } from './dates';
 import {
   afterMessage, anniversaryMessage, commentMessage, DEFAULT_PREFS, defaultRegion, entryMessage, eveMessage, milestoneOn,
-  planMessage, reactionMessage, toPrefs, toSchedule, weatherLine, type HourlyForecast,
+  planMessage, reactionMessage, toPrefs, weatherLine, type HourlyForecast,
 } from './push';
 import { withSubject } from './couple';
 import { parse, pathOf } from '../hooks/useRoute';
@@ -94,14 +94,10 @@ test('기념일: 우리 탭에 나오는 100일 단위와 주년에만 알린다
   }
 });
 
-test('받은 설정과 일정은 모양을 확인하고 쓴다', () => {
+test('받은 설정은 모양을 확인하고 쓴다', () => {
   assert.deepEqual(toPrefs(null), DEFAULT_PREFS);
   assert.equal(DEFAULT_PREFS.showText, false);
   assert.deepEqual(toPrefs({ comments: false, eve: 'no', extra: true }), { ...DEFAULT_PREFS, comments: false });
-  const plans = [{ id: 'b', date: '2027-01-09' }, { id: 'a', date: '2027-01-02' }, { id: 'old', date: '2026-12-01' }, { id: 'x/y', date: '2027-01-02' }, { id: 'c', date: '내일' }, null];
-  assert.deepEqual(toSchedule({ plans, firstMetDate: '작년', recorded: ['2026-12-31', '2026-12-31', '2020-01-01', 7] }, '2027-01-01'), {
-    plans: [{ id: 'a', date: '2027-01-02' }, { id: 'b', date: '2027-01-09' }], firstMetDate: '', recorded: ['2026-12-31'],
-  });
   assert.equal(defaultRegion('두빈'), 'seongnam');
   assert.equal(defaultRegion('덩열'), 'yeongdeungpo');
 });

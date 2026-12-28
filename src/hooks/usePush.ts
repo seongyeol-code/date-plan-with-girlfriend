@@ -1,17 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   fetchPushKey,
-  forgetCouple,
   forgetDevice,
   PushError,
   saveDevice,
-  saveSchedule,
   sendTest,
   type PushProblem,
 } from '../services/pushService';
-import type { DatePlan, DiaryEntry } from '../types';
 import { withTimeout } from '../utils/async';
-import { defaultRegion, toPrefs, toSchedule, type PushPrefs } from '../utils/push';
+import { defaultRegion, toPrefs, type PushPrefs } from '../utils/push';
 import { detectInstallPlatform, isStandaloneDisplay } from '../utils/pwa';
 import type { CoupleStatus } from './useCouple';
 
@@ -31,7 +28,6 @@ interface Saved {
 }
 
 const savedKey = (uid: string) => `duvin_push_${uid}`;
-const SCHEDULE_KEY = 'duvin_push_schedule';
 
 function read(key: string): string | null {
   try {
@@ -99,13 +95,13 @@ async function currentSubscription(): Promise<PushSubscription | null> {
   return (await registration?.pushManager.getSubscription()) ?? null;
 }
 
-/** 이 기기를 알림 목록에서 뺀다. 서버에 닿지 못해도 등록이 사라져서 더는 오지 않는다. */
-async function unsubscribe(): Promise<void> {
+/** 이 기기의 등록을 없앤다. 서버 목록에 남아 있어도 더는 오지 않고, 다음에 보낼 때 목록에서도 빠진다. */
+async function unsubscribe(coupleId: string | null): Promise<void> {
   const now = await currentSubscription().catch(() => null);
   if (!now) return;
   const { endpoint } = now;
   await now.unsubscribe().catch(() => false);
-  await forgetDevice(endpoint).catch(() => undefined);
+  if (coupleId) await forgetDevice(coupleId, endpoint).catch(() => undefined);
 }
 
 const problemOf = (error: unknown): PushProblem => (error instanceof PushError ? error.problem : 'failed');
@@ -116,16 +112,10 @@ interface Options {
   myName: string;
   coupleStatus: CoupleStatus;
   coupleId: string | null;
-  today: string;
-  /** 일정과 기록을 모두 불러왔는지. 덜 불러온 채로 올리면 알림이 빠진다. */
-  ready: boolean;
-  plans: DatePlan[];
-  entries: DiaryEntry[];
-  firstMetDate: string;
 }
 
 /** 이 휴대폰의 알림 */
-export function usePush({ uid, authReady, myName, coupleStatus, coupleId, today, ready, plans, entries, firstMetDate }: Options) {
+export function usePush({ uid, authReady, myName, coupleStatus, coupleId }: Options) {
   const linkedId = coupleStatus === 'active' && uid ? coupleId : null;
   const [support] = useState(deviceSupport);
   const [permission, setPermission] = useState(() => ('Notification' in window ? Notification.permission : 'denied'));
@@ -194,29 +184,8 @@ export function usePush({ uid, authReady, myName, coupleStatus, coupleId, today,
   useEffect(() => {
     if (!gone) return;
     setRegistered(false);
-    void unsubscribe();
+    void unsubscribe(null);
   }, [gone]);
-
-  // 전날, 다녀온 날, 기념일 알림에 쓸 날짜를 올린다. 두 사람 중 누가 바꿔도 맞게 유지된다.
-  const schedule = useMemo(
-    () =>
-      JSON.stringify(
-        toSchedule({ plans: plans.map(({ id, date }) => ({ id, date })), firstMetDate, recorded: entries.map((e) => e.visitedDate) }, today),
-      ),
-    [plans, firstMetDate, entries, today],
-  );
-  useEffect(() => {
-    if (!linkedId || !key || !ready) return;
-    const mark = `${linkedId}|${today}|${schedule}`;
-    if (read(SCHEDULE_KEY) === mark) return;
-    const timer = window.setTimeout(() => {
-      saveSchedule(linkedId, JSON.parse(schedule)).then(
-        () => write(SCHEDULE_KEY, mark),
-        () => undefined,
-      );
-    }, 400);
-    return () => window.clearTimeout(timer);
-  }, [linkedId, key, ready, today, schedule]);
 
   let status: PushStatus;
   if (coupleStatus === 'loading' && uid) status = 'loading';
@@ -248,7 +217,7 @@ export function usePush({ uid, authReady, myName, coupleStatus, coupleId, today,
     setBusy(true);
     keep({ ...saved, on: false });
     setRegistered(false);
-    await unsubscribe();
+    await unsubscribe(linkedId);
     setBusy(false);
   }
 
@@ -266,10 +235,10 @@ export function usePush({ uid, authReady, myName, coupleStatus, coupleId, today,
     }
   }
 
-  async function test(): Promise<void> {
+  async function test(): Promise<string> {
     const subscription = await currentSubscription();
     if (!linkedId || !subscription) throw new PushError('failed', 'no-subscription');
-    await sendTest(linkedId, subscription.endpoint);
+    return sendTest(linkedId, subscription.endpoint);
   }
 
   return {
@@ -285,10 +254,6 @@ export function usePush({ uid, authReady, myName, coupleStatus, coupleId, today,
     test,
     later: () => keep({ ...saved, later: true }),
     retry: () => setTurn((n) => n + 1),
-    /** 연결을 끊기 직전에 두 휴대폰을 알림 목록에서 뺀다. */
-    leave: async () => {
-      if (linkedId && key) await forgetCouple(linkedId).catch(() => undefined);
-    },
   };
 }
 

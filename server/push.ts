@@ -13,7 +13,6 @@ import {
   reactionMessage,
   testMessage,
   toPrefs,
-  toSchedule,
   weatherLine,
   type HourlyForecast,
   type PushKind,
@@ -29,9 +28,9 @@ interface Subscription {
 }
 
 interface Device extends Subscription {
-  id: string;
+  /** 문서가 있는 곳 */
+  path: string;
   ownerId: string;
-  coupleId: string;
   prefs: PushPrefs;
   region: string;
 }
@@ -98,13 +97,14 @@ function toSubscription(raw: unknown): Subscription {
   return { endpoint, keys: { p256dh, auth } };
 }
 
-function toDevice(id: string, data: Fields): Device | null {
+const devicesAt = (coupleId: string) => `couples/${coupleId}/pushDevices`;
+
+function toDevice(path: string, data: Fields): Device | null {
   const endpoint = text(data.endpoint);
   if (!isPushEndpoint(endpoint)) return null;
   return {
-    id,
+    path,
     ownerId: text(data.ownerId),
-    coupleId: text(data.coupleId),
     endpoint,
     keys: { p256dh: text(data.p256dh), auth: text(data.auth) },
     prefs: toPrefs(data.prefs),
@@ -163,18 +163,14 @@ function uidIn(token: string): string {
 }
 
 /**
- * 휴대폰 알림을 보내는 주소들.
- *
- * 기기 목록과 일정은 pushRooms/{room} 아래에 둔다. room은 PUSH_SECRET에서 만든 64글자라 이 서버만 안다.
- * 그래서 아무도 로그인하지 않은 예약 실행 때도 관리자 권한 없이 읽을 수 있고, 다른 사람은 주소를 몰라 읽지 못한다.
+ * 휴대폰 알림을 보내는 주소들. 누군가 눌러서 보내는 것은 모두 그 사람의 로그인으로 읽고 쓴다.
+ * 아무도 로그인하지 않은 예약 실행(/run)만 이 서버의 계정으로 읽고, PUSH_SECRET 서명이 있어야 실행한다.
  */
 export function pushRouter({ secret, store, forecast, isRegion, send, now = Date.now }: PushOptions): Router {
   const router = Router();
   const keys = secret && secret.length >= MIN_SECRET ? keysFrom(secret) : null;
   if (secret && !keys) console.error(`[push] PUSH_SECRET은 ${MIN_SECRET}글자보다 길어야 해요.`);
   const deliver = send ?? (keys ? webPushSender(keys.publicKey, keys.privateKey) : async () => ({ failed: 'no key' }));
-  const devicesAt = keys ? `pushRooms/${keys.room}/devices` : '';
-  const schedulesAt = keys ? `pushRooms/${keys.room}/schedules` : '';
 
   /** 이미 보낸 예약 실행. 같은 날 두 번 불려도 알림은 한 번만 간다. */
   const done = new Set<string>();
@@ -193,8 +189,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       res.json((await run(req, res)) ?? {});
     } catch (error) {
       if (error instanceof Refused) return void res.status(error.status).json({ error: error.code, why: error.why });
-      // 서버만 아는 주소가 이유에 섞여 나가지 않게 지운다.
-      const why = reasonOf(error).replaceAll(keys?.room ?? '-', '…').slice(0, 240);
+      const why = reasonOf(error).slice(0, 240);
       console.error('[push]', req.path, why);
       if (error instanceof FirestoreError) {
         const denied = error.status === 401 || error.status === 403;
@@ -219,10 +214,9 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
     return { token, uid, coupleId, partnerId: members.find((m) => m !== uid) ?? '', name: text(names[uid]) || '상대' };
   }
 
-  /** 부른 사람이 있으면 그 사람의 로그인으로 읽는다. */
-  async function devices(token: string | null): Promise<Device[]> {
-    const all = await store.list(devicesAt, token);
-    return all.flatMap(({ id, data }) => toDevice(id, data) ?? []);
+  async function devices(coupleId: string, token: string | null): Promise<Device[]> {
+    const all = await store.list(devicesAt(coupleId), token);
+    return all.flatMap(({ id, data }) => toDevice(`${devicesAt(coupleId)}/${id}`, data) ?? []);
   }
 
   /** 하나가 실패해도 나머지는 보낸다. 더는 쓸 수 없는 기기는 목록에서 지운다. */
@@ -230,7 +224,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
     const results = await Promise.all(
       jobs.map(async ({ to, message, ttl }) => {
         const result = await deliver({ endpoint: to.endpoint, keys: to.keys }, message, ttl);
-        if (result === 'gone') await store.remove(`${devicesAt}/${to.id}`, token).catch(() => undefined);
+        if (result === 'gone') await store.remove(to.path, token).catch(() => undefined);
         return result;
       }),
     );
@@ -247,54 +241,33 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       const { endpoint, keys: k } = toSubscription(req.body.subscription);
       const region = text(req.body.region);
       if (!isRegion(region)) throw new Refused(400, 'region');
-      const data = { ownerId: uid, coupleId, endpoint, p256dh: k.p256dh, auth: k.auth, prefs: toPrefs(req.body.prefs), region };
-      await store.set(`${devicesAt}/${deviceIdOf(endpoint)}`, data, token);
+      const data = { ownerId: uid, endpoint, p256dh: k.p256dh, auth: k.auth, prefs: toPrefs(req.body.prefs), region };
+      await store.set(`${devicesAt(coupleId)}/${deviceIdOf(endpoint)}`, data, token);
     }),
   );
 
-  // 기기 주소는 그 기기와 서버만 알아서, 아는 것만으로 끌 수 있게 한다. 로그아웃한 뒤에도 꺼야 하기 때문이다.
   router.post(
     '/off',
     route(async (req) => {
-      const endpoint = text(req.body?.endpoint);
+      const { token, coupleId } = await member(req);
+      const endpoint = text(req.body.endpoint);
       if (!isPushEndpoint(endpoint)) throw new Refused(400, 'subscription');
-      countCall('off');
-      await store.remove(`${devicesAt}/${deviceIdOf(endpoint)}`, null);
-    }),
-  );
-
-  /** 연결을 끊기 직전에 불러서, 끊은 뒤에 알림이 오지 않게 한다. */
-  router.post(
-    '/leave',
-    route(async (req) => {
-      const { token, coupleId } = await member(req);
-      const theirs = (await devices(token)).filter((d) => d.coupleId === coupleId);
-      await Promise.all([
-        store.remove(`${schedulesAt}/${coupleId}`, token),
-        ...theirs.map((d) => store.remove(`${devicesAt}/${d.id}`, token)),
-      ]);
-    }),
-  );
-
-  router.post(
-    '/schedule',
-    route(async (req) => {
-      const { token, coupleId } = await member(req);
-      const today = new Date(now() + 9 * HOUR * 1_000).toISOString().slice(0, 10);
-      await store.set(`${schedulesAt}/${coupleId}`, { ...toSchedule(req.body, today) }, token);
+      await store.remove(`${devicesAt(coupleId)}/${deviceIdOf(endpoint)}`, token);
     }),
   );
 
   router.post(
     '/test',
     route(async (req) => {
-      const { token, uid } = await member(req);
+      const { token, uid, coupleId } = await member(req);
       const endpoint = text(req.body.endpoint);
-      const mine = (await devices(token)).filter((d) => d.ownerId === uid && d.endpoint === endpoint);
+      const mine = (await devices(coupleId, token)).filter((d) => d.ownerId === uid && d.endpoint === endpoint);
       if (mine.length === 0) throw new Refused(409, 'not-registered');
       const { sent, why } = await sendAll(mine.map((to) => ({ to, message: testMessage(), ttl: 10 * 60 })), token);
       if (sent === 0) throw new Refused(424, 'not-sent', why);
-      return { sent };
+      // 시간 맞춰 오는 알림도 보낼 수 있는지 함께 알아본다. 되면 비어 있다.
+      const timed = await store.list('couples', null, ['status', 'active'], 1).then(() => undefined, reasonOf);
+      return { sent, timed };
     }),
   );
 
@@ -306,7 +279,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       const kind = text(req.body.kind) as PushKind;
       const id = text(req.body.id);
       if (!/^[\w-]{1,300}$/.test(id)) throw new Refused(400, 'id');
-      const theirs = (await devices(token)).filter((d) => d.ownerId === partnerId && d.coupleId === coupleId && d.prefs[kind]);
+      const theirs = (await devices(coupleId, token)).filter((d) => d.ownerId === partnerId && d.prefs[kind]);
       if (theirs.length === 0) return { sent: 0 };
 
       const fresh = (data: Fields | null, by: string, at: string): Fields => {
@@ -351,35 +324,44 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       if (!isIsoDate(date)) throw new Refused(400, 'date');
       if (!SLOTS.includes(slot)) throw new Refused(400, 'slot');
 
-      const all = await devices(null);
       const jobs: { to: Device; message: () => Promise<PushMessage>; ttl: number }[] = [];
-      const add = (coupleId: string, kind: PushKind, ttl: number, message: (d: Device) => Promise<PushMessage>) => {
-        for (const to of all) if (to.coupleId === coupleId && to.prefs[kind]) jobs.push({ to, ttl, message: () => message(to) });
+      const lines = new Map<string, Promise<string>>();
+      const lineFor = (region: string, day: string) => {
+        const line = lines.get(region) ?? forecast(region, day).then(weatherLine, () => weatherLine(null));
+        lines.set(region, line);
+        return line;
       };
-      if (slot === 'test') {
-        for (const to of all) jobs.push({ to, ttl: 10 * 60, message: async () => testMessage() });
-      } else {
-        const lines = new Map<string, Promise<string>>();
-        const lineFor = (region: string, day: string) => {
-          const line = lines.get(region) ?? forecast(region, day).then(weatherLine, () => weatherLine(null));
-          lines.set(region, line);
-          return line;
-        };
-        for (const { id: coupleId, data } of await store.list(schedulesAt, null)) {
-          const { plans, firstMetDate, recorded } = toSchedule(data, date);
-          if (slot === 'eve') {
+      /** 두 사람 가운데 누구라도 그날 기록을 남겼는지 */
+      const recorded = async (members: string[]) => {
+        const found = await Promise.all(members.map((m) => store.list(`users/${m}/diaryEntries`, null, ['visitedDate', date], 1)));
+        return found.some((entries) => entries.length > 0);
+      };
+      const planOn = async (coupleId: string, day: string) => (await store.list(`couples/${coupleId}/plans`, null, ['date', day], 1))[0]?.id;
+
+      const couples = await store.list('couples', null, ['status', 'active']);
+      await Promise.all(
+        couples.map(async ({ id: coupleId, data }) => {
+          const all = await devices(coupleId, null);
+          const add = (kind: PushKind | null, ttl: number, message: (d: Device) => Promise<PushMessage>) => {
+            for (const to of all) if (!kind || to.prefs[kind]) jobs.push({ to, ttl, message: () => message(to) });
+          };
+          if (all.length === 0) return;
+          if (slot === 'test') {
+            add(null, 10 * 60, async () => testMessage());
+          } else if (slot === 'eve') {
             const tomorrow = addDays(date, 1);
-            const plan = plans.find((p) => p.date === tomorrow);
-            if (plan) add(coupleId, 'eve', 4 * HOUR, async (d) => eveMessage(plan.id, tomorrow, await lineFor(d.region, tomorrow)));
+            const planId = await planOn(coupleId, tomorrow);
+            if (planId) add('eve', 4 * HOUR, async (d) => eveMessage(planId, tomorrow, await lineFor(d.region, tomorrow)));
           } else if (slot === 'after') {
-            const plan = plans.find((p) => p.date === date);
-            if (plan && !recorded.includes(date)) add(coupleId, 'after', 10 * HOUR, async () => afterMessage(plan.id, date));
+            const planId = await planOn(coupleId, date);
+            const members = Array.isArray(data.members) ? data.members.map(text) : [];
+            if (planId && !(await recorded(members))) add('after', 10 * HOUR, async () => afterMessage(planId, date));
           } else {
-            const howLong = milestoneOn(firstMetDate, date);
-            if (howLong) add(coupleId, 'anniversary', 18 * HOUR, async () => anniversaryMessage(howLong, date));
+            const howLong = milestoneOn(text(data.firstMetDate), date);
+            if (howLong) add('anniversary', 18 * HOUR, async () => anniversaryMessage(howLong, date));
           }
-        }
-      }
+        }),
+      );
       if (req.body.dry === true) return { due: jobs.length };
       const mark = `${slot}|${date}`;
       if (slot !== 'test') {

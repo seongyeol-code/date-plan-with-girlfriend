@@ -4,18 +4,15 @@ export interface PushKeys {
   /** 휴대폰이 알림을 보낸 곳을 확인하는 공개 열쇠 */
   publicKey: string;
   privateKey: string;
-  /** 기기 목록과 일정을 두는 Firestore 주소의 한 부분. 서버 밖으로 내보내지 않는다. */
-  room: string;
 }
 
 export const MIN_SECRET = 32;
 
 /**
- * PUSH_SECRET 한 줄에서 필요한 열쇠를 모두 만든다. 같은 값이면 늘 같은 열쇠가 나온다.
+ * PUSH_SECRET 한 줄에서 알림을 서명할 열쇠를 만든다. 같은 값이면 늘 같은 열쇠가 나온다.
  * 값을 바꾸면 휴대폰마다 앱을 한 번 열 때 새 열쇠로 다시 등록된다.
  */
 export function keysFrom(secret: string): PushKeys {
-  const room = scryptSync(secret, 'duvin-push-room-v1', 32).toString('hex');
   const ecdh = createECDH('prime256v1');
   for (let turn = 0; ; turn += 1) {
     try {
@@ -29,7 +26,6 @@ export function keysFrom(secret: string): PushKeys {
     publicKey: ecdh.getPublicKey().toString('base64url'),
     // 앞자리가 0이면 짧아지므로 32바이트로 맞춘다.
     privateKey: Buffer.concat([Buffer.alloc(32), ecdh.getPrivateKey()]).subarray(-32).toString('base64url'),
-    room,
   };
 }
 
