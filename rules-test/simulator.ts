@@ -430,11 +430,13 @@ function callMethod(target: unknown, name: string, args: unknown[]): unknown {
     const others = Array.isArray(arg) ? arg : arg instanceof SetValue ? arg.items : null;
     if (name === 'size') return items.length;
     if (name === 'concat' && Array.isArray(target) && Array.isArray(arg)) return [...target, ...arg];
+    if (others && name === 'removeAll' && Array.isArray(target)) return target.filter((x) => !has(others, x));
     if (others && name === 'hasAll') return others.every((x) => has(items, x));
     if (others && name === 'hasAny') return others.some((x) => has(items, x));
     if (others && name === 'hasOnly') return items.every((x) => has(others, x));
   }
   if (isMap(target)) {
+    if (name === 'get' && typeof arg === 'string' && args.length === 2) return Object.hasOwn(target, arg) ? target[arg] : args[1];
     if (name === 'keys') return Object.keys(target);
     if (name === 'size') return Object.keys(target).length;
     if (name === 'diff' && isMap(arg)) return new DiffValue(target, arg);
@@ -444,7 +446,7 @@ function callMethod(target: unknown, name: string, args: unknown[]): unknown {
     const keys = new Set([...Object.keys(after), ...Object.keys(before)]);
     return new SetValue([...keys].filter((k) => !(k in after && k in before && equal(after[k], before[k]))));
   }
-  const known = ['size', 'matches', 'concat', 'hasAll', 'hasAny', 'hasOnly', 'keys', 'diff', 'affectedKeys', 'value'];
+  const known = ['size', 'matches', 'concat', 'hasAll', 'hasAny', 'hasOnly', 'keys', 'diff', 'affectedKeys', 'value', 'get', 'removeAll'];
   if (!known.includes(name)) throw new Error(`시험기가 모르는 함수: ${name}()`);
   throw new RuleError(`${name}() does not fit this value`);
 }

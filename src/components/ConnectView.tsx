@@ -33,7 +33,7 @@ function WhatIsShared() {
       <p className="flex gap-2.5">
         <Check aria-hidden="true" className="size-5 mt-0.5 shrink-0 text-rose" strokeWidth={2.4} />
         <span>
-          <b className="font-semibold">함께 보여요:</b> 두 사람이 쓴 다이어리와 사진(예전 것도 모두), 잡아 둔 일정, 처음 만난 날
+          <b className="font-semibold">함께 보여요:</b> 두 사람이 쓴 다이어리와 사진(예전 것도 모두), 잡아 둔 일정, 처음 만난 날, 좋아요와 댓글
         </span>
       </p>
       <p className="flex gap-2.5">
@@ -336,8 +336,8 @@ function Disconnect({ partnerName, onLeave }: { partnerName: string; onLeave: ()
   return (
     <div className="flex flex-col gap-3 p-[18px] rounded-3xl bg-blush">
       <p className="text-base leading-6">
-        {withAnd(partnerName)} 연결을 끊을까요? 서로의 다이어리가 바로 안 보이게 돼요. 내가 쓴 기록은 그대로 남고, 잡아 둔 일정은
-        각자 가져가요.
+        {withAnd(partnerName)} 연결을 끊을까요? 서로의 다이어리와 주고받은 좋아요, 댓글이 바로 안 보이게 돼요. 내가 쓴 기록은 그대로
+        남고, 잡아 둔 일정은 각자 가져가요. 다시 연결해도 지난 좋아요와 댓글은 돌아오지 않아요.
       </p>
       <ErrorText>{error}</ErrorText>
       <div className="grid grid-cols-2 gap-2.5">

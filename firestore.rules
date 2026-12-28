@@ -129,6 +129,53 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    // 이모지와 댓글은 두 사람이 쓴, 실제로 남아 있는 기록에만 달 수 있다.
+    function isOnSharedEntry(coupleId, data) {
+      return isValidId(data.entryId)
+        && data.entryOwnerId in coupleDoc(coupleId).members
+        && exists(/databases/$(database)/documents/users/$(data.entryOwnerId)/diaryEntries/$(data.entryId));
+    }
+
+    // 이모지는 "1f602"처럼 영문과 숫자로 바꾼 값으로 받는다. 좋아요는 "2764-fe0f"이다.
+    function isValidReaction(data) {
+      return data.keys().hasAll(['entryId', 'entryOwnerId', 'authorId', 'emoji', 'createdAt'])
+        && data.keys().hasOnly(['entryId', 'entryOwnerId', 'authorId', 'emoji', 'createdAt'])
+        && data.authorId == request.auth.uid
+        && data.emoji is string
+        && data.emoji.matches('^[0-9a-f]{2,6}(-[0-9a-f]{2,6}){0,11}$')
+        && data.createdAt == request.time;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['entryId', 'entryOwnerId', 'authorId', 'text', 'createdAt'])
+        && data.keys().hasOnly(['entryId', 'entryOwnerId', 'authorId', 'text', 'createdAt', 'replyTo'])
+        && data.authorId == request.auth.uid
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 300
+        && data.createdAt == request.time;
+    }
+
+    // 답글은 같은 기록에 달린 댓글에만 달 수 있다.
+    function isReplyInPlace(coupleId, data) {
+      return !('replyTo' in data)
+        || (isValidId(data.replyTo)
+          && get(/databases/$(database)/documents/couples/$(coupleId)/comments/$(data.replyTo)).data.entryId == data.entryId);
+    }
+
+    // 댓글은 고칠 수 없고, 좋아요 목록에 자기 자신만 넣거나 뺄 수 있다.
+    function isLikingComment(before, after) {
+      return after.diff(before).affectedKeys().hasOnly(['likedBy'])
+        && after.likedBy is list
+        && after.likedBy.size() <= 2
+        && after.likedBy.removeAll([request.auth.uid]) == before.get('likedBy', []).removeAll([request.auth.uid]);
+    }
+
+    // 쓴 사람이 지울 수 있고, 기록을 지울 때 함께 치우도록 기록 주인도 지울 수 있다.
+    function canRemoveReaction() {
+      return existing().authorId == request.auth.uid || existing().entryOwnerId == request.auth.uid;
+    }
+
     // Entity Validation Blueprints (synchronized verbatim with firebase-blueprint.json)
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
@@ -414,6 +461,29 @@ service cloud.firestore {
           && isValidSharedPlan(incoming())
           && incoming().createdBy == existing().createdBy;
         allow delete: if isActiveMember(coupleId);
+      }
+
+      // Collection 10: /couples/{coupleId}/reactions/{entryId_uid_emoji} (기록에 단 좋아요와 이모지)
+      match /reactions/{reactionId} {
+        allow get, list: if isActiveMember(coupleId);
+        allow create: if isActiveMember(coupleId)
+          && isValidReaction(incoming())
+          && reactionId == incoming().entryId + '_' + request.auth.uid + '_' + incoming().emoji
+          && isOnSharedEntry(coupleId, incoming());
+        allow update: if false;
+        allow delete: if isActiveMember(coupleId) && canRemoveReaction();
+      }
+
+      // Collection 11: /couples/{coupleId}/comments/{commentId} (기록에 남긴 댓글)
+      match /comments/{commentId} {
+        allow get, list: if isActiveMember(coupleId);
+        allow create: if isActiveMember(coupleId)
+          && isValidId(commentId)
+          && isValidComment(incoming())
+          && isOnSharedEntry(coupleId, incoming())
+          && isReplyInPlace(coupleId, incoming());
+        allow update: if isActiveMember(coupleId) && isLikingComment(existing(), incoming());
+        allow delete: if isActiveMember(coupleId) && canRemoveReaction();
       }
     }
 

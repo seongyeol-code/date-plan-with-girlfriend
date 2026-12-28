@@ -14,6 +14,7 @@
 9. **Couple Link**: Two accounts share data only after both agree. The inviter creates `/couples/{coupleId}` (`waiting`), `/invites/{code}` and their own `/users/{uid}/couple/main` in one batch. The invited account joins with the code, which sets `active` and writes their own link in the same batch. Partner reads require the owner's link to point at an `active` couple that contains both uids, so ending the couple stops access at once.
 10. **Invites**: Codes are 8 characters from a 32-letter alphabet, expire within a day, cannot be listed, and work once. A couple never has more than two members, and nobody can add another account.
 11. **Shared Plans**: Only the two members of an `active` couple can add, change or remove `/couples/{coupleId}/plans/{planId}`. After the couple ends the plans stay readable to both members so each can keep a copy.
+12. **Reactions and Comments**: `/couples/{coupleId}/reactions/{entryId_uid_emoji}` and `/couples/{coupleId}/comments/{commentId}` can be read only by the two members of an `active` couple. They can be left only in the member's own name, on a diary entry that exists and belongs to one of the two members. A reply must point at a comment on the same entry. Comment text (1 to 300 characters) is never edited: the only allowed update adds or removes the member's own uid in `likedBy`. The author can remove a reaction or comment, and so can the owner of the diary entry.
 
 ## 2. The "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 
@@ -33,3 +34,5 @@
 14. **Forced Link**: `UPDATE /couples/c1` by the inviter to add `uid2`, who never entered the code.
 15. **Read After Leaving**: `GET /users/uid1/diaryEntries/e1` as `uid2` once the couple is `ended`.
 16. **Invite Enumeration**: `LIST /invites` by any account.
+17. **Speaking For The Partner**: `CREATE /couples/c1/comments/x` or `/reactions/d1_uid2_1f602` as `uid1` with `authorId: "uid2"`, or `UPDATE` a comment putting `uid2` in `likedBy`.
+18. **Comment On Someone Else's Entry**: `CREATE /couples/c1/comments/x` pointing at an entry of `uid3`, or at an entry that does not exist.

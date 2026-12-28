@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { ChevronRight, Plus } from 'lucide-react';
+import { ChevronRight, Heart, MessageCircle, Plus } from 'lucide-react';
 import type { CoupleStatus } from '../hooks/useCouple';
 import type { Route } from '../hooks/useRoute';
 import type { DatePlan, DiaryEntry } from '../types';
 import { ddayLabel, daysTogether, isIsoDate, planDateLabel, shortDate, upcomingAnniversaries } from '../utils/dates';
 import { withAnd } from '../utils/couple';
+import { emojiOf, HEART } from '../utils/emoji';
+import { tally, type EntryFeedback } from '../utils/reactions';
 import { EntryPhoto, type LoadPhoto } from './EntryPhoto';
 import { PWAInstallButton } from './PWAInstallButton';
 import { button, CoursePhoto, Mascot, Sheet } from './ui';
@@ -23,6 +25,9 @@ interface Props {
   onAuth: () => void;
   loadPhoto: LoadPhoto;
   photoVersion: number;
+  feedbackOf: (entryId: string) => EntryFeedback;
+  /** 상대가 새로 남긴 이모지나 댓글이 있는지 */
+  isNew: (entryId: string) => boolean;
   go: (route: Route) => void;
 }
 
@@ -36,7 +41,7 @@ const CONNECT_LABEL: Record<CoupleStatus, string> = {
 };
 
 export function UsView(props: Props) {
-  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, go } = props;
+  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, feedbackOf, isNew, go } = props;
   const [editingMet, setEditingMet] = useState(false);
   const [met, setMet] = useState(firstMetDate);
   const [next, ...later] = plans;
@@ -165,18 +170,26 @@ export function UsView(props: Props) {
                   onClick={() => go({ view: 'entry', id: entry.id })}
                   className="flex flex-col gap-2.5 w-full text-left group"
                 >
-                  <EntryPhoto
-                    entry={entry}
-                    version={photoVersion}
-                    loadPhoto={loadPhoto}
-                    className="w-full h-52 rounded-[20px]"
-                  />
+                  <span className="relative">
+                    <EntryPhoto
+                      entry={entry}
+                      version={photoVersion}
+                      loadPhoto={loadPhoto}
+                      className="block w-full h-52 rounded-[20px]"
+                    />
+                    {isNew(entry.id) && (
+                      <span className="absolute left-2.5 top-2.5 px-2.5 py-0.5 rounded-full bg-rose text-white text-sm font-semibold">
+                        새 소식
+                      </span>
+                    )}
+                  </span>
                   <span className="flex flex-col gap-0.5">
                     <span className="text-base leading-[23px] font-semibold line-clamp-2 group-hover:text-rose">{entry.title}</span>
                     <span className="text-sm text-mocha">
                       {shortDate(entry.visitedDate, today)}
                       {partnerId === entry.ownerId && ` · ${partnerName}`}
                     </span>
+                    <FeedbackCounts {...feedbackOf(entry.id)} />
                   </span>
                 </button>
               </li>
@@ -234,5 +247,32 @@ export function UsView(props: Props) {
         )}
       </Sheet>
     </div>
+  );
+}
+
+function FeedbackCounts({ reactions, comments }: EntryFeedback) {
+  if (reactions.length + comments.length === 0) return null;
+  const all = tally(reactions);
+  const likes = all.find((t) => t.emoji === HEART)?.authorIds.length ?? 0;
+  const emojis = all.filter((t) => t.emoji !== HEART).slice(0, 3);
+  const item = 'inline-flex items-center gap-1';
+  return (
+    <span className="flex items-center gap-2.5 text-sm text-mocha">
+      {likes > 0 && (
+        <span className={item}>
+          <Heart aria-hidden="true" className="size-4 text-rose" fill="currentColor" />
+          <span className="sr-only">좋아요</span>
+          {likes}
+        </span>
+      )}
+      {comments.length > 0 && (
+        <span className={item}>
+          <MessageCircle aria-hidden="true" className="size-4" strokeWidth={2} />
+          <span className="sr-only">댓글</span>
+          {comments.length}
+        </span>
+      )}
+      {emojis.length > 0 && <span className="tracking-wide">{emojis.map((t) => emojiOf(t.emoji))}</span>}
+    </span>
   );
 }

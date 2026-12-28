@@ -11,6 +11,8 @@ import { splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
 import { pathOf, stackFor, type Route } from '../hooks/useRoute';
 import { addPlan, emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
+import { EMOJI_CHOICES, emojiKey, emojiOf, HEART, lastEmoji, QUICK_EMOJIS } from './emoji';
+import { agoLabel, groupByEntry, hasNews, parseSeen, tally, threadsOf } from './reactions';
 import { spinTo, winningIndex } from './wheel';
 import type { DiaryDraft, WeatherCondition } from '../types';
 
@@ -290,13 +292,13 @@ test('뒤로 가기: 화면을 아무리 옮겨도 오늘까지 두 번 안에 �
 
   const all: Route[] = [
     { view: 'today' }, { view: 'courses' }, { view: 'us' }, { view: 'roulette' }, { view: 'ai' },
-    course('a'), { view: 'plan', id: 'p' }, { view: 'record', id: 'new' }, { view: 'entry', id: 'e' }, { view: 'connect', id: 'start' },
+    course('a'), { view: 'plan', id: 'p' }, { view: 'record', id: 'new' }, { view: 'entry', id: 'e' }, { view: 'edit', id: 'e' }, { view: 'connect', id: 'start' },
   ];
   let stack = ['#/today'];
   for (let i = 0; i < 500; i += 1) {
     const next = all[(i * 7 + (i >> 3)) % all.length];
     stack = stackFor(stack, next);
-    assert.ok(stack.length <= 3, stack.join(' '));
+    assert.ok(stack.length <= (next.view === 'edit' ? 4 : 3), stack.join(' '));
     assert.equal(stack.at(-1), pathOf(next));
     assert.equal(stack[0], '#/today');
   }
@@ -307,4 +309,93 @@ test('뒤로 가기: 초대 링크로 바로 열었어도 다른 화면으로 �
   assert.deepEqual(stackFor(opened, { view: 'us' }), ['#/today', '#/us']);
   assert.deepEqual(stackFor(opened, { view: 'today' }), ['#/today']);
   assert.deepEqual(stackFor(opened, { view: 'entry', id: 'e' }), ['#/entry/e']);
+});
+
+test('뒤로 가기: 기록을 고치다가 뒤로 가면 보던 기록으로, 저장해도 한 칸만 남는다', () => {
+  const entry: Route = { view: 'entry', id: 'e' };
+  const reading = stackFor(['#/today', '#/us'], entry);
+  const editing = stackFor(reading, { view: 'edit', id: 'e' });
+  assert.deepEqual(editing, ['#/today', '#/us', '#/entry/e', '#/edit/e']);
+  assert.deepEqual(stackFor(editing, entry), reading);
+  assert.deepEqual(stackFor(editing, { view: 'us' }), ['#/today', '#/us']);
+  assert.deepEqual(stackFor(['#/edit/e'], entry), ['#/entry/e']);
+});
+
+const talk = (id: string, authorId: string, createdAtMs: number, replyTo: string | null = null) => ({
+  id, entryId: 'a', authorId, text: id, replyTo, likedBy: [], createdAtMs, sending: false,
+});
+
+test('이모지와 댓글을 기록별로 모으고, 상대가 남긴 것만 새 소식으로 친다', () => {
+  const by = groupByEntry(
+    [
+      { entryId: 'a', authorId: 'me', emoji: HEART, createdAtMs: 900 },
+      { entryId: 'b', authorId: 'du', emoji: '1f602', createdAtMs: 50 },
+      { entryId: 'c', authorId: 'du', emoji: '<b>', createdAtMs: 9999 },
+    ],
+    [talk('c2', 'du', 200), talk('c1', 'me', 100)],
+    'me',
+  );
+  const a = by.get('a');
+  const b = by.get('b');
+  assert.ok(a && b && by.size === 2);
+  assert.deepEqual(a.comments.map((c) => c.id), ['c1', 'c2']);
+  assert.equal(a.newsAtMs, 200);
+  const seen = { since: 100, entries: {} };
+  assert.equal(hasNews(a, 'a', seen), true);
+  assert.equal(hasNews(a, 'a', { since: 100, entries: { a: 200 } }), false);
+  assert.equal(hasNews(b, 'b', seen), false);
+});
+
+test('같은 이모지는 하나로 모으고 먼저 달린 것부터 보여준다', () => {
+  const r = (emoji: string, authorId: string) => ({ entryId: 'a', emoji, authorId, createdAtMs: 1 });
+  assert.deepEqual(tally([r('1f525', 'me'), r('1f602', 'du'), r('1f525', 'du')]), [
+    { emoji: '1f525', authorIds: ['me', 'du'] },
+    { emoji: '1f602', authorIds: ['du'] },
+  ]);
+});
+
+test('답글은 원래 댓글 아래로 모으고, 원래 댓글이 없으면 사라지지 않게 따로 보여준다', () => {
+  const shape = (list: ReturnType<typeof talk>[]) => threadsOf(list).map((t) => [t.comment.id, ...t.replies.map((x) => x.id)]);
+  assert.deepEqual(shape([talk('1', 'me', 1), talk('2', 'du', 2), talk('3', 'du', 3, '1'), talk('4', 'me', 4, '1')]), [['1', '3', '4'], ['2']]);
+  assert.deepEqual(shape([talk('3', 'du', 3, 'gone'), talk('5', 'me', 5, '3')]), [['3', '5']]);
+  const odd = [talk('1', 'me', 1), talk('2', 'du', 2, '1'), talk('3', 'du', 3, '2'), talk('4', 'du', 4, '4')];
+  assert.deepEqual(threadsOf(odd).flatMap((t) => [t.comment.id, ...t.replies.map((x) => x.id)]).sort(), ['1', '2', '3', '4']);
+});
+
+test('이모지를 저장할 글자로 바꾸고 되돌린다', () => {
+  assert.equal(emojiKey('❤️'), HEART);
+  assert.equal(emojiKey('❤'), HEART);
+  assert.equal(emojiKey('😂'), '1f602');
+  const all = [...EMOJI_CHOICES, ...QUICK_EMOJIS, '👩🏽‍❤️‍💋‍👨🏻', '🇰🇷', '1️⃣', '🏴󠁧󠁢󠁥󠁮󠁧󠁿'];
+  for (const emoji of all) assert.equal(emojiOf(emojiKey(emoji)), emoji);
+  assert.equal(new Set(EMOJI_CHOICES.map(emojiKey)).size, EMOJI_CHOICES.length);
+  assert.equal(EMOJI_CHOICES.length % 7, 0);
+  for (const bad of ['', 'x', '1F602', '1f602-', 'ffffff', '😂']) assert.equal(emojiOf(bad), null);
+});
+
+test('키보드로 넣은 글에서 이모지만 하나 꺼낸다', () => {
+  assert.equal(lastEmoji('ㅋㅋ😂'), '😂');
+  assert.equal(lastEmoji('😂🔥'), '🔥');
+  assert.equal(lastEmoji('👨‍👩‍👧'), '👨‍👩‍👧');
+  assert.equal(lastEmoji('🇰🇷'), '🇰🇷');
+  for (const none of ['', 'ㅋ', 'abc 12#']) assert.equal(lastEmoji(none), null);
+});
+
+test('새 소식을 본 기록이 깨졌거나 없으면 지난 일주일 치부터 알린다', () => {
+  const now = 10 * 86_400_000;
+  for (const raw of [null, '', '{', '1', '{"since":"x","entries":{}}', '{"since":1}']) {
+    assert.deepEqual(parseSeen(raw, now), { since: 3 * 86_400_000, entries: {} });
+  }
+  assert.deepEqual(parseSeen('{"since":5,"entries":{"a":7}}', now), { since: 5, entries: { a: 7 } });
+});
+
+test('댓글을 쓴 때를 짧게 보여준다', () => {
+  const now = Date.UTC(2026, 11, 28);
+  const min = 60_000;
+  const day = 1440 * min;
+  const cases: [number, string][] = [
+    [-5 * min, '방금'], [59_000, '방금'], [min, '1분'], [59 * min, '59분'], [60 * min, '1시간'], [day - 1, '23시간'],
+    [day, '1일'], [7 * day - 1, '6일'], [7 * day, '1주'], [60 * day, '8주'],
+  ];
+  for (const [ago, label] of cases) assert.equal(agoLabel(now - ago, now), label);
 });
