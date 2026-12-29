@@ -10,11 +10,12 @@ import webpush from 'web-push';
 import { FirestoreSimulator, PermissionDenied, SERVER_TIME, type Auth, type Doc, type Json } from '../rules-test/simulator';
 import { DEFAULT_PREFS, type PushMessage } from '../src/utils/push';
 import { firestore } from './firestore';
-import { deviceIdOf, keysFrom, signRun } from './keys';
+import { deviceIdOf, keysFrom } from './keys';
 import { isPushEndpoint, pushRouter, webPushSender, type SendResult } from './push';
 
 const rules = fs.readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
 const SECRET = 'test-secret-that-is-long-enough-0123456789';
+const CRON_KEY = 'cron-key-that-is-long-enough-0123456789';
 const who = (uid: string): Auth => ({ uid, token: { email_verified: true } });
 const tokenOf = (uid: string) => ['x', Buffer.from(JSON.stringify({ sub: uid })).toString('base64url'), 'y'].join('.');
 
@@ -89,11 +90,12 @@ const fakeFetch = (async (input: string, init: RequestInit = {}) => {
   }
 }) as unknown as typeof fetch;
 
-async function start(secret: string | undefined): Promise<string> {
+async function start(secret: string | undefined, cronKey: string | undefined = CRON_KEY): Promise<string> {
   const app = express();
   app.use(express.json());
   app.use('/api/push', pushRouter({
     secret,
+    cronKey,
     store: firestore('p', 'd', fakeFetch),
     isRegion: (key) => key === 'yeongdeungpo' || key === 'seongnam',
     forecast: async (region, date) => {
@@ -114,6 +116,7 @@ async function start(secret: string | undefined): Promise<string> {
 }
 const base = await start(SECRET);
 const off = await start(undefined);
+const noCron = await start(SECRET, 'too-short');
 
 async function post(path: string, uid: string | null, body: object, root = base) {
   const headers = { 'content-type': 'application/json', connection: 'close', ...(uid ? { authorization: `Bearer ${tokenOf(uid)}` } : {}) };
@@ -126,10 +129,12 @@ const device = (name: string, more: object = {}) => ({
   coupleId: 'c1', region: 'yeongdeungpo', prefs: DEFAULT_PREFS,
   subscription: { endpoint: endpointOf(name), keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } }, ...more,
 });
-const run = (slot: string, date: string, more: object = {}) => {
-  const at = Math.floor(clock / 1_000);
-  return post('run', null, { slot, date, at, sig: signRun(SECRET, slot, date, at), ...more });
-};
+/** cron-job.org처럼 부른다. at은 한국 시각 */
+async function cron(slot: string, at?: string, { key = CRON_KEY, method = 'POST', root = base } = {}) {
+  if (at) clock = Date.parse(`${at}+09:00`);
+  const response = await fetch(`${root}/cron/${slot}`, { method, headers: { connection: 'close', ...(key ? { 'x-cron-key': key } : {}) } });
+  return { status: response.status, ...((await response.json()) as { sent?: number; due?: number; error?: string; why?: string }) };
+}
 const put = (uid: string, path: string, data: Doc) => {
   db.now = clock;
   db.commit(who(uid), [{ type: 'set', path, data }]);
@@ -267,39 +272,74 @@ test('시간 맞춰 오는 알림: 전날은 사는 곳 날씨로, 기록한 날
   await post('device', 'me', device('me'));
   await post('device', 'dubin', device('phone', { region: 'seongnam' }));
   await post('device', 'dubin', device('tablet', { region: 'seongnam', prefs: { ...DEFAULT_PREFS, eve: false } }));
-  put('me', 'couples/c1/plans/p1', plan('2027-01-02'));
+  put('me', 'couples/c1/plans/p1', plan('2027-02-06'));
 
-  assert.equal((await run('eve', '2027-01-01', { dry: true })).due, 2);
-  assert.equal(sent.length + asked.length, 0);
-  assert.equal((await run('eve', '2027-01-01')).sent, 2);
-  assert.deepEqual(asked.sort(), ['seongnam 2027-01-02', 'yeongdeungpo 2027-01-02']);
+  assert.equal((await cron('eve', '2027-02-04T20:00:00')).due, 0);
+  assert.equal((await cron('eve', '2027-02-05T20:00:03')).sent, 2);
+  assert.deepEqual(asked.sort(), ['seongnam 2027-02-06', 'yeongdeungpo 2027-02-06']);
   assert.deepEqual(sent.map((s) => [s.endpoint, s.message.body]).sort(), [[endpointOf('me'), '일찍 자고 내일 보삼😴'], [endpointOf('phone'), '2°니까 따뜻하게 입으삼']]);
   assert.ok(sent.every((s) => s.message.url === '#/plan/p1'));
-  assert.equal((await run('eve', '2027-01-01')).sent, 0); // 두 번 깨워도 한 번만 간다
+  const again = await cron('eve', '2027-02-05T20:07:00'); // 두 번 불러도 한 번만 간다
+  assert.deepEqual([again.sent, again.why], [0, '데이트 전날 알림은 이미 보냈어요.']);
   assert.equal(sent.length, 2);
-  assert.equal((await run('eve', '2027-01-02')).due, 0);
-
-  assert.equal((await run('after', '2027-01-02', { dry: true })).due, 3);
-  const entry = db.docs.get('users/dubin/diaryEntries/d1') as Doc;
-  db.docs.set('users/dubin/diaryEntries/d2', { ...entry, visitedDate: '2027-01-02' });
-  assert.equal((await run('after', '2027-01-02')).due, 0);
 
   sent = [];
-  assert.equal((await run('anniversary', '2027-01-01')).sent, 3); // 2025-08-20부터 500일째
-  assert.ok(sent.every((s) => s.message.title === '김덩열 육아 500일 째 💀' && s.message.body === '고생했다 나 자신'));
-  assert.equal((await run('anniversary', '2027-01-02')).due, 0);
+  assert.equal((await cron('after', '2027-02-06T23:00:00')).sent, 3);
+  assert.ok(sent.every((s) => s.message.url.includes('p1')));
+  put('me', 'couples/c1/plans/p2', { ...plan('2027-02-08'), courseId: 'c2' });
+  const entry = db.docs.get('users/dubin/diaryEntries/d1') as Doc;
+  db.docs.set('users/dubin/diaryEntries/d2', { ...entry, visitedDate: '2027-02-08' });
+  assert.equal((await cron('after', '2027-02-08T23:00:00')).due, 0);
 });
 
-test('예약 실행은 서명이 맞아야 하고, 지난 서명은 다시 쓸 수 없다', async () => {
-  const at = Math.floor(clock / 1_000);
-  const sig = signRun(SECRET, 'eve', '2027-01-01', at);
-  for (const body of [{}, { slot: 'eve', date: '2027-01-01', at, sig: 'x' }, { slot: 'after', date: '2027-01-01', at, sig }, { slot: 'eve', date: '2027-01-05', at, sig }, { slot: 'eve', date: '2027-01-01', at: at + 1, sig }]) {
-    assert.equal((await post('run', null, body)).status, 401);
+test('기념일은 밤 12시가 되는 날의 것을, 몇 초 먼저 불려도 한 번만 보낸다', async () => {
+  await post('device', 'me', device('me'));
+  // 2025-08-20부터 500일째는 2027-01-01
+  assert.equal((await cron('anniversary', '2026-12-31T00:00:10')).due, 0);
+  assert.equal((await cron('anniversary', '2026-12-31T23:59:57')).sent, 1);
+  assert.deepEqual([sent[0].message.title, sent[0].message.body], ['김덩열 육아 500일 째 💀', '고생했다 나 자신']);
+  assert.equal((await cron('anniversary', '2027-01-01T00:00:01')).sent, 0);
+  assert.equal((await cron('anniversary', '2027-01-02T00:00:00')).due, 0);
+  assert.equal(sent.length, 1);
+});
+
+test('정각보다 조금 먼저 불려도 그 시각의 알림이 가고, 많이 늦으면 보내지 않는다', async () => {
+  await post('device', 'me', device('me'));
+  for (const [slot, day, times] of [
+    ['eve', '2027-03-05', [['19:54:00', 0], ['19:59:57', 1]]],
+    ['eve', '2027-03-12', [['22:54:00', 1]]],
+    ['eve', '2027-03-19', [['22:56:00', 0]]],
+    ['after', '2027-03-06', [['22:54:00', 0], ['22:59:58', 1]]],
+    ['after', '2027-03-13', [['23:54:00', 1]]],
+  ] as [string, string, [string, number][]][]) {
+    for (const d of ['2027-03-06', '2027-03-13', '2027-03-20']) db.docs.set(`couples/c1/plans/${d}`, plan(d));
+    for (const [time, count] of times) assert.equal((await cron(slot, `${day}T${time}`)).sent, count, `${slot} ${day} ${time}`);
   }
-  assert.equal((await post('run', null, { slot: 'eve', date: '2027-01-01', at, sig })).status, 200);
-  assert.equal((await run('other', '2027-01-01')).status, 400);
-  clock += 6 * 60_000;
-  assert.equal((await post('run', null, { slot: 'eve', date: '2027-01-01', at, sig })).status, 401);
+});
+
+test('낮에 시험 삼아 부르면 연결만 확인하고, 저녁 알림은 그대로 간다', async () => {
+  await post('device', 'me', device('me'));
+  await post('device', 'dubin', device('phone'));
+  put('me', 'couples/c1/plans/p1', plan('2027-04-02'));
+  const tried = await cron('eve', '2027-04-01T15:00:00');
+  assert.deepEqual([tried.status, tried.sent, tried.due], [200, 0, 2]);
+  assert.equal(tried.why, '연결됐어요. 알림을 켠 휴대폰은 2대예요. 지금은 보내지 않고 저녁 8시에 보내요. 지금까지 정해진 데이트 전날 알림은 2개예요.');
+  assert.equal(sent.length + asked.length, 0);
+  assert.equal((await cron('eve', '2027-04-01T20:00:00', { method: 'GET' })).sent, 2);
+  // 기념일은 다가오는 밤 12시의 것을 알려준다: 2025-08-20부터 600일째는 2027-04-11
+  assert.equal((await cron('anniversary', '2027-04-10T15:00:00')).due, 2);
+  assert.equal((await cron('anniversary', '2027-04-11T15:00:00')).due, 0);
+});
+
+test('예약 실행은 열쇠가 맞아야 하고, 정해진 세 가지만 부를 수 있다', async () => {
+  for (const key of ['', 'x', SECRET, `${CRON_KEY}x`]) assert.equal((await cron('eve', '2027-05-01T20:00:00', { key })).error, 'cron-key');
+  for (const slot of ['test', 'constructor', '__proto__', 'EVE']) assert.equal((await cron(slot)).status, 404, slot);
+  assert.equal((await fetch(`${base}/run`, { method: 'POST' })).status, 404);
+  for (const key of ['', 'too-short', CRON_KEY]) {
+    const unset = await cron('eve', undefined, { key, root: noCron });
+    assert.deepEqual([unset.status, unset.why], [503, 'AI Studio의 Secrets에 CRON_KEY가 없거나 32글자보다 짧아요.']);
+  }
+  assert.equal((await cron('eve', undefined, { root: off })).error, 'unset');
 });
 
 test('연결을 끊으면 휴대폰이 목록에 남아 있어도 보내지 않는다', async () => {
@@ -309,8 +349,8 @@ test('연결을 끊으면 휴대폰이 목록에 남아 있어도 보내지 않�
   put('me', 'couples/c1/comments/m1', comment('me', 'dubin'));
   db.docs.set('couples/c1', { ...(db.docs.get('couples/c1') as Doc), status: 'ended' });
   assert.equal((await post('notify', 'me', { coupleId: 'c1', kind: 'comments', id: 'm1' })).status, 403);
-  assert.equal((await run('eve', '2027-03-01')).due, 0);
-  assert.equal((await run('test', '2027-03-01')).due, 0);
+  const tried = await cron('eve', '2027-03-01T20:00:00');
+  assert.deepEqual([tried.status, tried.due], [200, 0]);
   assert.equal(sent.length, 0);
 });
 
@@ -327,10 +367,12 @@ test('보내지 못하면 이유를 알려주고, 서버만 아는 주소는 이
   answer = () => ({ failed: 'fcm.googleapis.com 403 wrong key' });
   const failed = await post('test', 'me', { coupleId: 'c1', endpoint: endpointOf('me') });
   assert.deepEqual([failed.error, failed.why], ['not-sent', 'fcm.googleapis.com 403 wrong key']);
-  assert.deepEqual([(await run('test', '2027-01-01')).sent, (await run('test', '2027-01-01')).why], [0, 'fcm.googleapis.com 403 wrong key']);
+  put('me', 'couples/c1/plans/p1', plan('2027-06-02'));
+  const timed = await cron('eve', '2027-06-01T20:00:00');
+  assert.deepEqual([timed.status, timed.why], [424, 'fcm.googleapis.com 403 wrong key']);
   account = 'denied';
-  const denied = await run('test', '2027-01-01');
-  assert.deepEqual([denied.error, denied.why], ['denied', 'Firestore 403 Missing or insufficient permissions.']);
+  const denied = await cron('eve', '2027-06-01T15:00:00');
+  assert.deepEqual([denied.status, denied.error, denied.why], [403, 'denied', 'Firestore 403 Missing or insufficient permissions.']);
 });
 
 test('서버 계정이 없어도 바로 오는 알림은 가고, 시험할 때 시간 맞춰 오는 알림의 상태를 알려준다', async () => {
@@ -340,6 +382,7 @@ test('서버 계정이 없어도 바로 오는 알림은 가고, 시험할 때 �
   assert.deepEqual(await check(), { status: 200, sent: 1 });
   account = 'denied';
   assert.deepEqual(await check(), { status: 200, sent: 1, timed: 'Firestore 403 Missing or insufficient permissions.' });
+  assert.equal((await post('test', 'me', { coupleId: 'c1', endpoint: endpointOf('me') }, noCron)).timed, 'AI Studio의 Secrets에 CRON_KEY가 없거나 32글자보다 짧아요.');
   account = 'none';
   assert.deepEqual(await check(), { status: 200, sent: 1, timed: 'Firestore 403 no server account' });
   put('me', 'couples/c1/comments/m1', comment('me', 'dubin'));

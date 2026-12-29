@@ -20,7 +20,7 @@ import {
   type PushPrefs,
 } from '../src/utils/push';
 import { FirestoreError, type Fields, type Firestore } from './firestore';
-import { deviceIdOf, keysFrom, MIN_SECRET, sameText, signRun } from './keys';
+import { deviceIdOf, keysFrom, MIN_SECRET, sameText } from './keys';
 
 interface Subscription {
   endpoint: string;
@@ -41,6 +41,8 @@ export type Send = (to: Subscription, message: PushMessage, ttlSeconds: number) 
 
 export interface PushOptions {
   secret: string | undefined;
+  /** cron-job.org가 예약 실행을 부를 때 보여주는 열쇠 */
+  cronKey: string | undefined;
   store: Firestore;
   /** 그 지역의 하루 예보. 못 불러오면 null */
   forecast: (region: string, date: string) => Promise<HourlyForecast | null>;
@@ -56,8 +58,19 @@ const HOUR = 3_600;
 /** 이보다 오래된 글로는 알림을 보내지 않는다. 같은 글로 되풀이해서 보내는 것을 막는다. */
 const FRESH_MS = 10 * 60_000;
 const PER_MINUTE = 40;
-/** 예약 실행의 종류: 전날 저녁, 데이트한 날 밤, 기념일 0시, 시험 */
-const SLOTS = ['eve', 'after', 'anniversary', 'test'];
+/**
+ * 예약 실행의 종류와, 알림을 보내도 되는 한국 시각. 늦게 불려도 until시 전까지는 보낸다.
+ * 이 밖의 시각에 부르면 연결만 확인하고 아무것도 보내지 않는다.
+ */
+const SLOTS = {
+  eve: { from: 20, until: 23, name: '데이트 전날 알림', when: '저녁 8시' },
+  after: { from: 23, until: 24, name: '다녀온 날 알림', when: '밤 11시' },
+  anniversary: { from: 0, until: 3, name: '기념일 알림', when: '밤 12시' },
+};
+/** 정각보다 몇 초 먼저 불리기도 해서, 5분 앞선 시각을 기준으로 날짜와 시를 정한다. */
+const KOREA_AND_EARLY_MS = (9 * 60 + 5) * 60_000;
+
+const NO_CRON_KEY = `AI Studio의 Secrets에 CRON_KEY가 없거나 ${MIN_SECRET}글자보다 짧아요.`;
 
 class Refused extends Error {
   constructor(
@@ -164,12 +177,13 @@ function uidIn(token: string): string {
 
 /**
  * 휴대폰 알림을 보내는 주소들. 누군가 눌러서 보내는 것은 모두 그 사람의 로그인으로 읽고 쓴다.
- * 아무도 로그인하지 않은 예약 실행(/run)만 이 서버의 계정으로 읽고, PUSH_SECRET 서명이 있어야 실행한다.
+ * 아무도 로그인하지 않은 예약 실행(/cron)만 이 서버의 계정으로 읽고, CRON_KEY를 보여줘야 실행한다.
  */
-export function pushRouter({ secret, store, forecast, isRegion, send, now = Date.now }: PushOptions): Router {
+export function pushRouter({ secret, cronKey, store, forecast, isRegion, send, now = Date.now }: PushOptions): Router {
   const router = Router();
   const keys = secret && secret.length >= MIN_SECRET ? keysFrom(secret) : null;
   if (secret && !keys) console.error(`[push] PUSH_SECRET은 ${MIN_SECRET}글자보다 길어야 해요.`);
+  const cronReady = !!cronKey && cronKey.length >= MIN_SECRET;
   const deliver = send ?? (keys ? webPushSender(keys.publicKey, keys.privateKey) : async () => ({ failed: 'no key' }));
 
   /** 이미 보낸 예약 실행. 같은 날 두 번 불려도 알림은 한 번만 간다. */
@@ -266,7 +280,7 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
       const { sent, why } = await sendAll(mine.map((to) => ({ to, message: testMessage(), ttl: 10 * 60 })), token);
       if (sent === 0) throw new Refused(424, 'not-sent', why);
       // 시간 맞춰 오는 알림도 보낼 수 있는지 함께 알아본다. 되면 비어 있다.
-      const timed = await store.list('couples', null, ['status', 'active'], 1).then(() => undefined, reasonOf);
+      const timed = cronReady ? await store.list('couples', null, ['status', 'active'], 1).then(() => undefined, reasonOf) : NO_CRON_KEY;
       return { sent, timed };
     }),
   );
@@ -314,65 +328,82 @@ export function pushRouter({ secret, store, forecast, isRegion, send, now = Date
     }),
   );
 
-  /** 예약 실행이 부르는 주소. dry면 보낼 것이 있는지만 알려준다. */
-  router.post(
-    '/run',
-    route(async (req) => {
-      const [slot, date, at] = [text(req.body?.slot), text(req.body?.date), Number(req.body?.at)];
-      const fits = Math.abs(now() - at * 1_000) < 5 * 60_000 && sameText(text(req.body?.sig), signRun(secret as string, slot, date, at));
-      if (!fits) throw new Refused(401, 'signature');
-      if (!isIsoDate(date)) throw new Refused(400, 'date');
-      if (!SLOTS.includes(slot)) throw new Refused(400, 'slot');
+  /**
+   * cron-job.org가 정해진 시각마다 부르는 주소. 어느 날의 알림인지는 서버의 시계로 정한다.
+   * why는 cron-job.org의 실행 기록에서 읽는 글이다.
+   */
+  const cron = route(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!cronReady) throw new Refused(503, 'cron-unset', NO_CRON_KEY);
+    if (!sameText(req.get('x-cron-key') ?? '', cronKey as string)) throw new Refused(401, 'cron-key', 'x-cron-key가 AI Studio에 넣은 CRON_KEY와 달라요.');
+    const slot = req.params.slot as keyof typeof SLOTS;
+    if (!Object.hasOwn(SLOTS, slot)) throw new Refused(404, 'slot', '주소 끝은 eve, after, anniversary 중 하나여야 해요.');
 
-      const jobs: { to: Device; message: () => Promise<PushMessage>; ttl: number }[] = [];
-      const lines = new Map<string, Promise<string>>();
-      const lineFor = (region: string, day: string) => {
-        const line = lines.get(region) ?? forecast(region, day).then(weatherLine, () => weatherLine(null));
-        lines.set(region, line);
-        return line;
-      };
-      /** 두 사람 가운데 누구라도 그날 기록을 남겼는지 */
-      const recorded = async (members: string[]) => {
-        const found = await Promise.all(members.map((m) => store.list(`users/${m}/diaryEntries`, null, ['visitedDate', date], 1)));
-        return found.some((entries) => entries.length > 0);
-      };
-      const planOn = async (coupleId: string, day: string) => (await store.list(`couples/${coupleId}/plans`, null, ['date', day], 1))[0]?.id;
+    const { from, until, name, when } = SLOTS[slot];
+    const local = new Date(now() + KOREA_AND_EARLY_MS).toISOString();
+    const hour = Number(local.slice(11, 13));
+    const onTime = hour >= from && hour < until;
+    const today = local.slice(0, 10);
+    // 낮에 시험 삼아 부르면 다가오는 밤 12시의 기념일을 알려준다.
+    const date = slot === 'anniversary' && !onTime ? addDays(today, 1) : today;
 
-      const couples = await store.list('couples', null, ['status', 'active']);
-      await Promise.all(
-        couples.map(async ({ id: coupleId, data }) => {
-          const all = await devices(coupleId, null);
-          const add = (kind: PushKind | null, ttl: number, message: (d: Device) => Promise<PushMessage>) => {
-            for (const to of all) if (!kind || to.prefs[kind]) jobs.push({ to, ttl, message: () => message(to) });
-          };
-          if (all.length === 0) return;
-          if (slot === 'test') {
-            add(null, 10 * 60, async () => testMessage());
-          } else if (slot === 'eve') {
-            const tomorrow = addDays(date, 1);
-            const planId = await planOn(coupleId, tomorrow);
-            if (planId) add('eve', 4 * HOUR, async (d) => eveMessage(planId, tomorrow, await lineFor(d.region, tomorrow)));
-          } else if (slot === 'after') {
-            const planId = await planOn(coupleId, date);
-            const members = Array.isArray(data.members) ? data.members.map(text) : [];
-            if (planId && !(await recorded(members))) add('after', 10 * HOUR, async () => afterMessage(planId, date));
-          } else {
-            const howLong = milestoneOn(text(data.firstMetDate), date);
-            if (howLong) add('anniversary', 18 * HOUR, async () => anniversaryMessage(howLong, date));
-          }
-        }),
-      );
-      if (req.body.dry === true) return { due: jobs.length };
-      const mark = `${slot}|${date}`;
-      if (slot !== 'test') {
-        if (done.has(mark)) return { due: jobs.length, sent: 0, already: true };
-        if (done.size > 100) done.clear();
-        done.add(mark);
-      }
-      const ready = await Promise.all(jobs.map(async ({ to, ttl, message }) => ({ to, ttl, message: await message() })));
-      return { due: jobs.length, ...(await sendAll(ready, null)) };
-    }),
-  );
+    const jobs: { to: Device; message: () => Promise<PushMessage>; ttl: number }[] = [];
+    let phones = 0;
+    const lines = new Map<string, Promise<string>>();
+    const lineFor = (region: string, day: string) => {
+      const line = lines.get(region) ?? forecast(region, day).then(weatherLine, () => weatherLine(null));
+      lines.set(region, line);
+      return line;
+    };
+    /** 두 사람 가운데 누구라도 그날 기록을 남겼는지 */
+    const recorded = async (members: string[]) => {
+      const found = await Promise.all(members.map((m) => store.list(`users/${m}/diaryEntries`, null, ['visitedDate', date], 1)));
+      return found.some((entries) => entries.length > 0);
+    };
+    const planOn = async (coupleId: string, day: string) => (await store.list(`couples/${coupleId}/plans`, null, ['date', day], 1))[0]?.id;
+
+    const couples = await store.list('couples', null, ['status', 'active']);
+    await Promise.all(
+      couples.map(async ({ id: coupleId, data }) => {
+        const all = await devices(coupleId, null);
+        phones += all.length;
+        const add = (ttl: number, message: (d: Device) => Promise<PushMessage>) => {
+          for (const to of all) if (to.prefs[slot]) jobs.push({ to, ttl, message: () => message(to) });
+        };
+        if (all.length === 0) return;
+        if (slot === 'eve') {
+          const tomorrow = addDays(date, 1);
+          const planId = await planOn(coupleId, tomorrow);
+          if (planId) add(4 * HOUR, async (d) => eveMessage(planId, tomorrow, await lineFor(d.region, tomorrow)));
+        } else if (slot === 'after') {
+          const planId = await planOn(coupleId, date);
+          const members = Array.isArray(data.members) ? data.members.map(text) : [];
+          if (planId && !(await recorded(members))) add(10 * HOUR, async () => afterMessage(planId, date));
+        } else {
+          const howLong = milestoneOn(text(data.firstMetDate), date);
+          if (howLong) add(18 * HOUR, async () => anniversaryMessage(howLong, date));
+        }
+      }),
+    );
+
+    const due = jobs.length;
+    if (!onTime) {
+      return { due, sent: 0, why: `연결됐어요. 알림을 켠 휴대폰은 ${phones}대예요. 지금은 보내지 않고 ${when}에 보내요. 지금까지 정해진 ${name}은 ${due}개예요.` };
+    }
+    const mark = `${slot}|${date}`;
+    if (done.has(mark)) return { due, sent: 0, why: `${name}은 이미 보냈어요.` };
+    if (done.size > 100) done.clear();
+    done.add(mark);
+    if (due === 0) return { due, sent: 0, why: `오늘은 보낼 ${name}이 없어요.` };
+    const ready = await Promise.all(jobs.map(async ({ to, ttl, message }) => ({ to, ttl, message: await message() })));
+    const { sent, why } = await sendAll(ready, null);
+    // 하나도 못 보냈으면 cron-job.org에 실패로 남긴다.
+    if (sent === 0) throw new Refused(424, 'not-sent', why);
+    return { due, sent, why: `${name} ${sent}개를 보냈어요.${why ? ` 보내지 못한 것: ${why}` : ''}` };
+  });
+  // cron-job.org에서 방식을 따로 고르지 않으면 GET으로 부른다.
+  router.get('/cron/:slot', cron);
+  router.post('/cron/:slot', cron);
 
   return router;
 }

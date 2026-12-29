@@ -1,4 +1,4 @@
-import { createECDH, createHash, createHmac, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createECDH, createHash, scryptSync, timingSafeEqual } from 'node:crypto';
 
 export interface PushKeys {
   /** 휴대폰이 알림을 보낸 곳을 확인하는 공개 열쇠 */
@@ -31,10 +31,6 @@ export function keysFrom(secret: string): PushKeys {
 
 /** 기기마다 하나뿐인 주소로 문서 이름을 만든다. 같은 휴대폰이 두 번 등록되지 않는다. */
 export const deviceIdOf = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex').slice(0, 40);
-
-/** 예약 실행이 진짜인지 확인하는 서명. scripts/send-due.mjs와 같아야 한다. */
-export const signRun = (secret: string, slot: string, date: string, at: number) =>
-  createHmac('sha256', secret).update(`${slot}|${date}|${at}`).digest('hex');
 
 export function sameText(a: string, b: string): boolean {
   const [x, y] = [a, b].map((s) => createHash('sha256').update(s).digest());
