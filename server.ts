@@ -151,6 +151,7 @@ app.use(
   '/api/push',
   pushRouter({
     secret: process.env.PUSH_SECRET?.trim(),
+    cronKey: process.env.CRON_KEY?.trim(),
     store: firestore(projectId, firestoreDatabaseId),
     forecast: fetchForecast,
     isRegion: (key) => Object.hasOwn(REGION_COORDS, key),
