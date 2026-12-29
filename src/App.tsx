@@ -29,6 +29,7 @@ import type { Course } from './types';
 import { AI_COURSE_ID, courseForDistrict, courseFromPlan, planFromCourse } from './utils/courses';
 import { todayIso } from './utils/dates';
 import { toggleSaved } from './utils/planner';
+import { read, readJson, write } from './utils/storage';
 
 const TABS: { view: Tab; label: string; icon: typeof Sun }[] = [
   { view: 'today', label: '오늘', icon: Sun },
@@ -38,30 +39,6 @@ const TABS: { view: Tab; label: string; icon: typeof Sun }[] = [
 
 const REGION_KEY = 'duvin_weather_region';
 const AI_COURSE_KEY = 'duvin_ai_course';
-
-function read(storage: () => Storage, key: string): string | null {
-  try {
-    return storage().getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(storage: () => Storage, key: string, value: string): void {
-  try {
-    storage().setItem(key, value);
-  } catch {
-    // 저장이 막힌 브라우저에서는 다음에 열 때 기본값으로 시작한다.
-  }
-}
-
-function loadAiCourse(): Course | null {
-  try {
-    return JSON.parse(read(() => window.sessionStorage, AI_COURSE_KEY) ?? 'null') as Course | null;
-  } catch {
-    return null;
-  }
-}
 
 /** 자정이 지나거나 다시 열었을 때 날짜가 어제로 남지 않게 한다. */
 function useToday(): string {
@@ -92,7 +69,7 @@ function AppShell() {
   const [filter, setFilter] = useState(NO_FILTER);
   /** 오늘 화면에서 "다른 코스"를 누른 횟수. 날짜나 동네가 바뀌면 처음으로 돌아간다. */
   const [turn, setTurn] = useState({ key: '', count: 0 });
-  const [aiCourse, setAiCourse] = useState<Course | null>(loadAiCourse);
+  const [aiCourse, setAiCourse] = useState(() => readJson(() => window.sessionStorage, AI_COURSE_KEY) as Course | null);
 
   const weather = useWeather(regionKey);
   const data = useCoupleData(user, authReady);
@@ -218,12 +195,14 @@ function AppShell() {
       case 'ai':
         return (
           <AiView
-            key={data.loading ? 'loading' : 'ready'}
             regionKey={regionKey}
             taste={planner.taste}
             onTaste={(taste) => {
               if (taste !== planner.taste) updatePlanner((s) => ({ ...s, taste }));
             }}
+            entries={allEntries}
+            loadPhoto={data.loadPhoto}
+            today={today}
             onCourse={(course) => {
               setAiCourse(course);
               write(() => window.sessionStorage, AI_COURSE_KEY, JSON.stringify(course));
