@@ -1,0 +1,237 @@
+import type { Request, Response } from 'express';
+import type { GoogleGenAI } from '@google/genai';
+import { toPicks, type AiPicks } from '../src/data/aiOptions';
+
+const text = (value: unknown, max: number) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+
+const WEATHER_LABELS: Record<string, { label: string; policy: string }> = {
+  sunny: {
+    label: '맑고 쾌청함',
+    policy: '야외 산책로, 루프탑 또는 테라스 카페, 한강·공원·골목 산책을 포함한 야외 중심 데이트 코스를 제안하세요.',
+  },
+  rainy: {
+    label: '비 / 소나기',
+    policy: '우산 이동을 최소화하고 지하철역에서 가깝거나 한 건물/근거리 동선으로 즐길 수 있는 실내 맛집, 창가 감성 카페, 실내 전시·북카페·공방 중심의 완전 실내 데이트 코스를 제안하세요.',
+  },
+  cloudy: {
+    label: '흐림 / 선선함',
+    policy: '야외 골목 산책과 아늑한 실내 맛집·카페를 5:5 비율로 균형 있게 섞은 데이트 코스를 제안하세요.',
+  },
+  cold: {
+    label: '추움 / 눈',
+    policy: '따뜻한 국물·오븐 요리 맛집, 난방이 포근한 대형 카페나 LP바·전시관 등 실내 위주(실내 비중 85% 이상)의 데이트 코스를 제안하세요.',
+  },
+  hot: {
+    label: '더움 / 미세먼지',
+    policy: '시원한 실내 복합문화공간, 대형 베이커리 카페, 실내 맛집과 저녁 노을 이후 짧은 산책으로 구성된 실내 우선 코스를 제안하세요.',
+  },
+};
+
+// 날씨를 불러오지 못했을 때 맑다고 단정하지 않는다.
+const UNKNOWN_WEATHER = {
+  label: '확인하지 못함',
+  policy: '날씨가 나빠도 바꾸기 쉽게 실내와 야외를 균형 있게 섞고, 이동이 짧은 코스를 제안하세요.',
+};
+
+/** 이름만으로는 AI가 다르게 알아들을 수 있는 항목에 붙이는 설명 */
+export const HINTS: Record<string, string> = {
+  '맛있게 먹기': '음식이 이날의 주인공',
+  '조용히 쉬기': '붐비지 않고 오래 앉아 이야기할 수 있는 곳',
+  '특별한 날': '기념일처럼 평소보다 분위기 있는 곳',
+  '많이 걷기': '장소 사이를 걸으며 구경하는 길',
+  '사진 남기기': '둘이 사진 찍기 좋은 곳',
+  '신나게 놀기': '몸을 움직이거나 함께 즐기는 놀거리',
+  '로맨틱하게': '야경이나 은은한 조명처럼 둘만의 분위기',
+  '새로운 경험': '평소에 잘 안 해본 체험이나 색다른 장소',
+  '점심': '12시쯤 만남',
+  '오후': '2~3시쯤 만남',
+  '저녁': '6시쯤 만남',
+  '디저트': '카페에서 먹을 것',
+  '야경': '밤 풍경이 보이는 곳',
+  '방탈출': '방탈출 카페',
+  '보드게임': '보드게임 카페',
+  '네컷': '네컷 사진을 찍는 곳',
+  '많이 안 걷기': '장소 사이는 걸어서 10분 이내',
+  '줄 안 서기': '오래 기다리는 유명 맛집은 빼고, 예약되거나 덜 붐비는 곳',
+  '실내로만': '모든 장소가 실내',
+  '역에서 가까이': '지하철역에서 걸어서 10분 이내',
+  '주차 가능': '주차장이 있거나 바로 옆에 공영주차장이 있는 곳. 주차 방법은 coupleTip에 적기',
+  '예약 가능': '미리 예약할 수 있는 곳. 예약 방법은 coupleTip에 적기',
+};
+
+/** 노는 시간에 따라 몇 곳을 갈지 정한다. 안 골랐으면 반나절과 같다. */
+const PLANS: Record<string, { stops: number; mix: string }> = {
+  '2~3시간': { stops: 2, mix: '맛집이나 카페 1곳과 데이트 스팟(산책/전시/체험 등) 1곳, 모두 2곳' },
+  '반나절': { stops: 3, mix: '맛집 1곳, 카페 1곳, 데이트 스팟(산책/전시/체험 등) 1곳, 모두 3곳' },
+  '하루 종일': { stops: 4, mix: '맛집 1~2곳, 카페 1곳, 데이트 스팟(산책/전시/체험 등) 1~2곳, 모두 4곳' },
+};
+
+export const planFor = (picks: AiPicks) => PLANS[picks.long] ?? PLANS['반나절'];
+
+const spell = (items: string[]) => items.map((item) => (HINTS[item] ? `${item}(${HINTS[item]})` : item)).join(', ');
+
+export function buildPrompt(body: Record<string, unknown>, picks: AiPicks): string {
+  const region = text(body.region, 60) || '서울 성동구';
+  const weather = (typeof body.weather === 'string' && Object.hasOwn(WEATHER_LABELS, body.weather) && WEATHER_LABELS[body.weather]) || UNKNOWN_WEATHER;
+  const temperature = typeof body.temperatureC === 'number' && Number.isFinite(body.temperatureC) ? ` (기온 약 ${body.temperatureC}°C)` : '';
+  const taste = text(body.preference, 200);
+  const { moods, budget, long, time, eats, plays, musts } = picks;
+  return [
+    `당신은 서울과 경기도의 실제 핫플레이스, 맛집, 스페셜티 카페, 산책로와 실내 복합문화공간을 잘 아는 커플 데이트 코스 큐레이터입니다.`,
+    `다음 조건에 딱 맞는 커플 데이트 코스 1개를 한국어로 제안해주세요.`,
+    `- 희망 지역: ${region}`,
+    `- 현재/예상 날씨: ${weather.label}${temperature}`,
+    `- 날씨별 코스 원칙: ${weather.policy}`,
+    moods.length > 0 && `- 원하는 분위기: ${spell(moods)}${moods.length > 1 ? '. 코스 전체에서 모두 느껴지게 하세요.' : ''}`,
+    `- 예산: 둘이 합쳐서 ${budget}`,
+    time && `- 만나는 때: ${spell([time])}`,
+    long && `- 노는 시간: ${long}`,
+    eats.length > 0 && `- 먹고 싶은 것: ${spell(eats)}. 먹는 곳은 이 가운데에서 고르세요.`,
+    plays.length > 0 && `- 하고 싶은 것: ${spell(plays)}. 데이트 스팟은 이 가운데에서 고르세요.`,
+    taste && `- 여자친구 취향: ${taste}`,
+    musts.length > 0 && `- 꼭 지킬 것: ${spell(musts)}. 날씨 원칙이나 다른 조건과 부딪히면 이것을 먼저 지키세요.`,
+    `반드시 실제 서울/경기 해당 지역 분위기에 어울리는 구체적인 ${planFor(picks).mix}을 방문하는 순서대로, 동선이 자연스럽게 이어지게 구성하세요.`,
+    `장소 이름은 사용자가 카카오맵에서 그대로 검색합니다. 실제로 있다고 확신하는 이름만 쓰고, 확신이 없으면 가게 이름을 지어내지 말고 "성수동 파스타", "연남동 디저트 카페"처럼 동네와 메뉴로 적으세요.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** AI는 여기 적힌 순서대로 쓴다. 장소를 먼저 두어서, 하나씩 정해질 때마다 로딩 화면에 알려줄 수 있다. */
+function schemaFor(stops: number) {
+  const properties = {
+    stops: {
+      type: 'array',
+      minItems: stops,
+      maxItems: stops,
+      items: {
+        type: 'object',
+        properties: {
+          order: { type: 'integer', description: '방문하는 순서. 1부터' },
+          timeSlot: { type: 'string', description: '추천 시간대 (예: 12:30 점심, 14:30 카페, 16:30 산책)' },
+          category: { type: 'string', enum: ['맛집', '카페', '즐길거리'] },
+          name: { type: 'string', description: '카카오맵에서 검색할 장소 이름. 확신이 없으면 동네와 메뉴 (예: 성수동 파스타)' },
+          neighborhood: { type: 'string', description: '세부 동네/위치 (예: 성수역 3번 출구 도보 6분)' },
+          indoorOutdoor: { type: 'string', enum: ['실내', '야외', '실내·테라스'] },
+          signaturePick: { type: 'string', description: '추천 메뉴 또는 핵심 포인트' },
+          description: { type: 'string', description: '커플에게 추천하는 이유 (1~2문장)' },
+        },
+        required: ['order', 'timeSlot', 'category', 'name', 'neighborhood', 'indoorOutdoor', 'signaturePick', 'description'],
+      },
+    },
+    courseTitle: { type: 'string', description: '감각적이고 한눈에 들어오는 한국어 데이트 코스 제목 (25자 이내)' },
+    regionLabel: { type: 'string', description: '지역명 (예: 서울 성수동, 경기 수원 행궁동)' },
+    settingType: {
+      type: 'string',
+      enum: ['indoor', 'outdoor', 'hybrid'],
+      description: '코스 유형 (indoor: 실내 중심, outdoor: 야외 중심, hybrid: 실내+야외 균형)',
+    },
+    settingLabel: { type: 'string', description: '한글 코스 유형 라벨 (예: 쾌적한 실내 중심 코스, 햇살 가득 야외 산책 코스)' },
+    weatherReason: { type: 'string', description: '이 날씨에 왜 이 코스가 최적의 선택인지 2문장 이내 설명' },
+    estimatedBudget: { type: 'string', description: '2인 기준 예상 총 예산 (예: 2인 약 7~9만원)' },
+    totalDuration: { type: 'string', description: '예상 소요 시간 (예: 약 4시간 30분)' },
+    coupleTip: { type: 'string', description: '여자친구와 방문할 때 유용한 실전 팁 (예약, 웨이팅, 주차 또는 복장 팁)' },
+  };
+  return { type: 'object', properties, required: Object.keys(properties) };
+}
+
+/** 아직 다 오지 않은 JSON에서 끝까지 적힌 장소가 몇 곳인지 센다. */
+export function countStops(json: string): number {
+  const key = json.indexOf('"stops"');
+  let depth = 0;
+  let count = 0;
+  let quoted = false;
+  for (let i = key < 0 ? -1 : json.indexOf('[', key); i >= 0 && i < json.length; i += 1) {
+    const c = json[i];
+    if (quoted) {
+      if (c === '\\') i += 1;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '[' || c === '{') depth += 1;
+    else if (c === ']' || c === '}') {
+      depth -= 1;
+      if (depth === 0) break;
+      if (depth === 1) count += 1;
+    }
+  }
+  return count;
+}
+
+/** AI가 적는 대로 글을 조금씩 내준다. */
+export type Write = (prompt: string, schema: object, signal: AbortSignal) => AsyncIterable<string>;
+
+export const geminiWriter = (ai: GoogleGenAI): Write =>
+  async function* (prompt, schema, signal) {
+    const events = await ai.interactions.create(
+      {
+        model: 'gemini-4-hydrogen',
+        input: prompt,
+        system_instruction:
+          '서울/경기 지역 전문 데이트 에디터로서 자연스럽고 세련된 한국어로 응답하세요. 반드시 요청된 JSON 스키마만 출력하고, 꼭 지킬 것과 날씨 조건(비/추움/더움은 실내 위주, 맑음은 야외 산책 포함)을 엄격히 반영하세요.',
+        generation_config: { thinking_level: 'low' },
+        response_format: { type: 'text', mime_type: 'application/json', schema },
+        store: false,
+        stream: true,
+      },
+      { signal },
+    );
+    for await (const event of events) {
+      if (event.event_type === 'error') throw new Error(`${event.error?.code ?? ''} ${event.error?.message ?? 'stream error'}`);
+      if (event.event_type === 'step.delta' && event.delta.type === 'text') yield event.delta.text;
+    }
+  };
+
+function explain(message: string): { status: number; error: string } {
+  if (/PERMISSION_DENIED|API_KEY_INVALID|\b403\b/i.test(message)) {
+    return { status: 403, error: 'AI Studio의 Secrets에서 GEMINI_API_KEY를 확인해주세요.' };
+  }
+  if (/RESOURCE_EXHAUSTED|\b429\b/i.test(message)) {
+    return { status: 429, error: '지금 AI를 너무 많이 쓰고 있어요. 잠시 뒤에 다시 해주세요.' };
+  }
+  return { status: 502, error: 'AI가 코스를 쓰다가 멈췄어요.' };
+}
+
+/**
+ * 코스 하나를 만든다. Accept에 application/x-ndjson이 있으면 한 줄에 하나씩
+ * {"stops":1,"of":3} … {"recommendation":{…}} 또는 {"error":"…"}를 보내고, 없으면 마지막 것만 보낸다.
+ */
+export const recommend = (writer: () => Write | null) => async (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  // 새로 배포하기 전에 열어 둔 화면은 분위기 하나와 예산만 글로 보낸다.
+  const picks = toPicks(body.picks ?? { moods: [body.vibe], budget: text(body.budget, 40).replace('둘이 합쳐서 ', '') });
+  const write = writer();
+  if (!write) return void res.status(500).json({ error: 'AI Studio의 Secrets에 GEMINI_API_KEY를 넣어주세요.' });
+
+  const live = (req.get('accept') ?? '').includes('application/x-ndjson');
+  const abort = new AbortController();
+  // 그만 만들기를 누르거나 화면을 닫으면 AI도 멈춘다.
+  res.on('close', () => {
+    if (!res.writableEnded) abort.abort();
+  });
+  if (live) {
+    res.set({ 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+  }
+  const { stops: total } = planFor(picks);
+  try {
+    let json = '';
+    let stops = 0;
+    for await (const piece of write(buildPrompt(body, picks), schemaFor(total), abort.signal)) {
+      json += piece;
+      const found = countStops(json);
+      if (live && found > stops) res.write(`${JSON.stringify({ stops: found, of: total })}\n`);
+      stops = found;
+    }
+    const recommendation = JSON.parse(json) as { stops?: unknown };
+    if (!Array.isArray(recommendation?.stops) || recommendation.stops.length === 0) throw new Error('no stops');
+    if (live) res.end(`${JSON.stringify({ recommendation })}\n`);
+    else res.json({ recommendation });
+  } catch (error) {
+    if (abort.signal.aborted) return;
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('[ai]', message.slice(0, 300));
+    const { status, error: why } = explain(message);
+    if (live) res.end(`${JSON.stringify({ error: why })}\n`);
+    else res.status(status).json({ error: why });
+  }
+};
