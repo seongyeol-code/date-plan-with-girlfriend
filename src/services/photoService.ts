@@ -1,6 +1,7 @@
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, logFirestoreError } from '../firebase';
 import { withTimeout } from '../utils/async';
+import { WHOLE } from '../utils/crop';
 import { readJson, write } from '../utils/storage';
 
 /** Firestore 문서 하나는 1MiB까지라서 그보다 작게 줄인다. firestore.rules의 제한과 맞춘 값이다. */
@@ -12,9 +13,9 @@ function isPhoto(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('data:image/');
 }
 
-function loadImage(file: File): Promise<HTMLImageElement> {
+function loadImage(photo: Blob | string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
+    const url = typeof photo === 'string' ? photo : URL.createObjectURL(photo);
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
@@ -28,19 +29,24 @@ function loadImage(file: File): Promise<HTMLImageElement> {
   });
 }
 
-/** 사진을 화면에 충분한 크기로 줄여 JPEG 문자열로 만든다. 위치 정보 같은 원본 메타데이터는 남지 않는다. */
-export async function shrinkPhoto(file: File): Promise<string> {
-  const img = await loadImage(file);
+/**
+ * 사진을 화면에 충분한 크기로 줄여 JPEG 문자열로 만든다. 위치 정보 같은 원본 메타데이터는 남지 않는다.
+ * crop을 주면 그 부분만 남긴다.
+ */
+export async function shrinkPhoto(photo: Blob | string, crop = WHOLE): Promise<string> {
+  const img = await loadImage(photo);
+  const width = img.naturalWidth * crop.width;
+  const height = img.naturalHeight * crop.height;
   for (const [maxSide, quality] of [[1280, 0.82], [1280, 0.65], [960, 0.65], [720, 0.6]] as const) {
-    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const scale = Math.min(1, maxSide / Math.max(width, height));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) break;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, img.naturalWidth * crop.x, img.naturalHeight * crop.y, width, height, 0, 0, canvas.width, canvas.height);
     const data = canvas.toDataURL('image/jpeg', quality);
     if (data.length <= MAX_PHOTO_CHARS) return data;
   }

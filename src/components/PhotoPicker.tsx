@@ -1,12 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Camera, ImageOff, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, ImageOff, Plus, Trash2, ZoomIn } from 'lucide-react';
 import { makeId } from '../services/diaryService';
 import { shrinkPhoto } from '../services/photoService';
 import type { DiaryEntry, PickedPhoto } from '../types';
+import { isWhole, type Crop, type CropView } from '../utils/crop';
 import { DIARY_LIMITS, photoIdsOf } from '../utils/diary';
 import type { LoadPhoto } from './EntryPhoto';
+import { PhotoZoom } from './PhotoZoom';
+import { button, Sheet } from './ui';
 
 const MAX = DIARY_LIMITS.PHOTOS;
+
+/** 확대하기 전의 사진. 기록을 저장하기 전에는 언제든 다시 맞출 수 있다. */
+interface Source {
+  /** 갤러리에서 고른 원본. 이미 저장한 사진이면 null */
+  file: File | null;
+  whole: string;
+  /** 이미 저장한 사진의 id */
+  savedId: string | null;
+  view: CropView | null;
+}
 
 interface Props {
   /** 고치는 기록. 새로 쓰는 중이면 null */
@@ -24,7 +37,9 @@ export function PhotoPicker({ entry, photos, loadPhoto, onChange, packing, onPac
   const [stored, setStored] = useState<Record<string, string | null>>({});
   const [at, setAt] = useState(0);
   const [problems, setProblems] = useState<string[]>([]);
+  const [zooming, setZooming] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const sources = useRef(new Map<string, Source>());
 
   useEffect(() => {
     if (!entry) return;
@@ -45,6 +60,8 @@ export function PhotoPicker({ entry, photos, loadPhoto, onChange, packing, onPac
   const list = photos ?? saved.map((id): PickedPhoto => ({ id, data: null }));
   const now = Math.min(at, list.length - 1);
   const pictureOf = (photo: PickedPhoto) => photo.data ?? stored[photo.id];
+  const sourceOf = (photo: PickedPhoto): Source =>
+    sources.current.get(photo.id) ?? { file: null, whole: pictureOf(photo) ?? '', savedId: photo.id, view: null };
 
   async function add(e: React.ChangeEvent<HTMLInputElement>) {
     const files = [...(e.target.files ?? [])];
@@ -56,7 +73,10 @@ export function PhotoPicker({ entry, photos, loadPhoto, onChange, packing, onPac
     let broken = 0;
     while (files.length > 0 && next.length < MAX) {
       try {
-        next = [...next, { id: makeId('photo'), data: await shrinkPhoto(files.shift()!) }];
+        const file = files.shift()!;
+        const photo = { id: makeId('photo'), data: await shrinkPhoto(file) };
+        sources.current.set(photo.id, { file, whole: photo.data, savedId: null, view: null });
+        next = [...next, photo];
         onChange(next);
         if (next.length === list.length + 1) setAt(list.length);
       } catch {
@@ -84,6 +104,30 @@ export function PhotoPicker({ entry, photos, loadPhoto, onChange, packing, onPac
     setProblems([]);
   }
 
+  async function zoom(view: CropView, crop: Crop) {
+    const photo = list[now];
+    const source = sourceOf(photo);
+    setZooming(false);
+    setProblems([]);
+    onPacking(true);
+    try {
+      let next: PickedPhoto;
+      if (isWhole(crop)) {
+        next = source.savedId ? { id: source.savedId, data: null } : { id: photo.id, data: source.whole };
+      } else {
+        // 원본에서 잘라야 확대해도 흐리지 않다. 원본을 다시 못 읽으면 줄여 둔 사진에서 자른다.
+        const data = await shrinkPhoto(source.file ?? source.whole, crop).catch(() => shrinkPhoto(source.whole, crop));
+        // 저장한 사진은 그대로 두고 새 사진으로 바꿔 넣는다. 예전 사진은 기록을 저장할 때 지워진다.
+        next = { id: photo.id === source.savedId ? makeId('photo') : photo.id, data };
+      }
+      sources.current.set(next.id, { ...source, view });
+      onChange(list.map((p, i) => (i === now ? next : p)));
+    } catch {
+      setProblems(['사진을 확대하지 못했어요. 다시 해주세요.']);
+    }
+    onPacking(false);
+  }
+
   const control =
     'inline-flex items-center justify-center gap-1.5 min-h-11 px-2 rounded-full border border-line bg-white text-[15px] font-semibold hover:bg-soft transition-colors disabled:text-ink/40 disabled:hover:bg-white';
 
@@ -103,7 +147,18 @@ export function PhotoPicker({ entry, photos, loadPhoto, onChange, packing, onPac
       <input ref={input} type="file" accept="image/*" multiple onChange={add} className="hidden" aria-hidden="true" tabIndex={-1} />
       {list.length > 0 ? (
         <>
-          <Picture src={pictureOf(list[now])} alt={`${now + 1}번째 사진`} className="w-full aspect-[4/3] rounded-[22px]" />
+          <div className="relative">
+            <Picture src={pictureOf(list[now])} alt={`${now + 1}번째 사진`} fit="object-contain bg-soft" className="w-full aspect-square rounded-[22px]" />
+            <button
+              type="button"
+              disabled={packing || !pictureOf(list[now])}
+              onClick={() => setZooming(true)}
+              className={`${button.pill} absolute right-3 bottom-3 disabled:opacity-60`}
+            >
+              <ZoomIn aria-hidden="true" className="size-[18px]" strokeWidth={2.2} />
+              확대하기
+            </button>
+          </div>
           <ul className="grid grid-cols-5 gap-2">
             {list.map((photo, i) => (
               <li key={photo.id}>
@@ -152,6 +207,14 @@ export function PhotoPicker({ entry, photos, loadPhoto, onChange, packing, onPac
             </button>
           </div>
           <p className="text-sm text-mocha">{packing ? '사진 담는 두' : '맨 앞 사진이 대표 사진이야.'}</p>
+          <Sheet open={zooming} title="사진 확대하기" steady onClose={() => setZooming(false)}>
+            <PhotoZoom
+              src={sourceOf(list[now]).whole}
+              view={sourceOf(list[now]).view}
+              onApply={(view, crop) => void zoom(view, crop)}
+              onCancel={() => setZooming(false)}
+            />
+          </Sheet>
         </>
       ) : (
         <button
@@ -175,8 +238,18 @@ export function PhotoPicker({ entry, photos, loadPhoto, onChange, packing, onPac
   );
 }
 
-function Picture({ src, alt, className }: { src: string | null | undefined; alt: string; className: string }) {
-  if (src) return <img src={src} alt={alt} className={`object-cover ${className}`} />;
+function Picture({
+  src,
+  alt,
+  fit = 'object-cover',
+  className,
+}: {
+  src: string | null | undefined;
+  alt: string;
+  fit?: string;
+  className: string;
+}) {
+  if (src) return <img src={src} alt={alt} className={`${fit} ${className}`} />;
   return (
     <span role={alt ? 'img' : undefined} aria-label={alt || undefined} className={`grid place-items-center bg-soft text-mocha ${className}`}>
       {src === null && <ImageOff aria-hidden="true" className="size-6" strokeWidth={1.8} />}
