@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import type { GoogleGenAI } from '@google/genai';
-import { toPicks, type AiPicks } from '../src/data/aiOptions';
+import { SEARCH_KINDS, toPicks, type AiPicks } from '../src/data/aiOptions';
 
 const text = (value: unknown, max: number) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 
@@ -76,13 +76,16 @@ export function buildPrompt(body: Record<string, unknown>, picks: AiPicks): stri
   const temperature = typeof body.temperatureC === 'number' && Number.isFinite(body.temperatureC) ? ` (기온 약 ${body.temperatureC}°C)` : '';
   const taste = text(body.preference, 200);
   const { moods, budget, long, time, eats, plays, musts } = picks;
+  const { stops, mix } = planFor(picks);
+  // 갈 곳보다 많이 골랐으면 다 넣으려다 뭉뚱그린 코스가 된다.
+  const tooMany = eats.length > 2 || plays.length > 2 || moods.length > 3;
   return [
     `당신은 서울과 경기도의 실제 핫플레이스, 맛집, 스페셜티 카페, 산책로와 실내 복합문화공간을 잘 아는 커플 데이트 코스 큐레이터입니다.`,
     `다음 조건에 딱 맞는 커플 데이트 코스 1개를 한국어로 제안해주세요.`,
     `- 희망 지역: ${region}`,
     `- 현재/예상 날씨: ${weather.label}${temperature}`,
     `- 날씨별 코스 원칙: ${weather.policy}`,
-    moods.length > 0 && `- 원하는 분위기: ${spell(moods)}${moods.length > 1 ? '. 코스 전체에서 모두 느껴지게 하세요.' : ''}`,
+    moods.length > 0 && `- 원하는 분위기: ${spell(moods)}${moods.length > 1 && !tooMany ? '. 코스 전체에서 모두 느껴지게 하세요.' : ''}`,
     `- 예산: 둘이 합쳐서 ${budget}`,
     time && `- 만나는 때: ${spell([time])}`,
     long && `- 노는 시간: ${long}`,
@@ -90,8 +93,11 @@ export function buildPrompt(body: Record<string, unknown>, picks: AiPicks): stri
     plays.length > 0 && `- 하고 싶은 것: ${spell(plays)}. 데이트 스팟은 이 가운데에서 고르세요.`,
     taste && `- 여자친구 취향: ${taste}`,
     musts.length > 0 && `- 꼭 지킬 것: ${spell(musts)}. 날씨 원칙이나 다른 조건과 부딪히면 이것을 먼저 지키세요.`,
-    `반드시 실제 서울/경기 해당 지역 분위기에 어울리는 구체적인 ${planFor(picks).mix}을 방문하는 순서대로, 동선이 자연스럽게 이어지게 구성하세요.`,
-    `장소 이름은 사용자가 카카오맵에서 그대로 검색합니다. 실제로 있다고 확신하는 이름만 쓰고, 확신이 없으면 가게 이름을 지어내지 말고 "성수동 파스타", "연남동 디저트 카페"처럼 동네와 메뉴로 적으세요.`,
+    tooMany && `- 고른 것이 많으니 모두 넣으려고 하지 말고, 서로 잘 어울리는 것으로 ${stops}곳만 정하세요.`,
+    `반드시 실제 서울/경기 해당 지역 분위기에 어울리는 구체적인 ${mix}을 방문하는 순서대로, 동선이 자연스럽게 이어지게 구성하세요.`,
+    `사용자는 area와 kind로 카카오맵을 검색해서 가게를 고릅니다. area에는 "인계동", "서촌"처럼 동네 이름만 적고, "대형", "감성" 같은 꾸미는 말은 description에만 적으세요. kind는 되도록 구체적인 것을 고르세요. (한식보다 칼국수)`,
+    `landmark에는 "국립현대미술관 서울", "서울숲"처럼 누구나 아는 미술관, 박물관, 공원, 시장, 쇼핑몰의 정확한 이름만 적으세요. 식당과 카페이거나 확신이 없으면 비워 두고, 다른 칸에도 확인하지 못한 가게 이름은 적지 마세요.`,
+    `모든 장소는 한 동네나 바로 옆 동네에서 고르세요.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -110,13 +116,14 @@ function schemaFor(stops: number) {
           order: { type: 'integer', description: '방문하는 순서. 1부터' },
           timeSlot: { type: 'string', description: '추천 시간대 (예: 12:30 점심, 14:30 카페, 16:30 산책)' },
           category: { type: 'string', enum: ['맛집', '카페', '즐길거리'] },
-          name: { type: 'string', description: '카카오맵에서 검색할 장소 이름. 확신이 없으면 동네와 메뉴 (예: 성수동 파스타)' },
-          neighborhood: { type: 'string', description: '세부 동네/위치 (예: 성수역 3번 출구 도보 6분)' },
+          area: { type: 'string', description: '동네 이름 하나 (예: 인계동, 서촌)' },
+          kind: { type: 'string', enum: Object.values(SEARCH_KINDS).flat(), description: 'category에 맞는 장소 종류' },
+          landmark: { type: 'string', description: '누구나 아는 곳의 정확한 이름. 없으면 빈 글자' },
           indoorOutdoor: { type: 'string', enum: ['실내', '야외', '실내·테라스'] },
           signaturePick: { type: 'string', description: '추천 메뉴 또는 핵심 포인트' },
-          description: { type: 'string', description: '커플에게 추천하는 이유 (1~2문장)' },
+          description: { type: 'string', description: '어떤 곳을 고르면 좋은지, 무엇을 먹거나 하면 좋은지 (1~2문장)' },
         },
-        required: ['order', 'timeSlot', 'category', 'name', 'neighborhood', 'indoorOutdoor', 'signaturePick', 'description'],
+        required: ['order', 'timeSlot', 'category', 'area', 'kind', 'landmark', 'indoorOutdoor', 'signaturePick', 'description'],
       },
     },
     courseTitle: { type: 'string', description: '감각적이고 한눈에 들어오는 한국어 데이트 코스 제목 (25자 이내)' },
@@ -133,6 +140,23 @@ function schemaFor(stops: number) {
     coupleTip: { type: 'string', description: '여자친구와 방문할 때 유용한 실전 팁 (예약, 웨이팅, 주차 또는 복장 팁)' },
   };
   return { type: 'object', properties, required: Object.keys(properties) };
+}
+
+/** 카카오맵에서 찾을 수 있는 이름을 붙인다. AI가 칸에 다른 말을 섞어 적어도 동네와 종류만 남긴다. */
+export function nameStop(raw: unknown, region: string) {
+  const stop = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const plain = (value: unknown) => text(value, 40).replace(/\(.*?\)/g, ' ').split(/[,/·]/)[0].trim();
+  const category = stop.category === '맛집' || stop.category === '카페' ? stop.category : '즐길거리';
+  const kinds: readonly string[] = SEARCH_KINDS[category];
+  const kind = kinds.find((k) => k === stop.kind) ?? (category === '즐길거리' ? '가볼만한곳' : category);
+  const skip = new Set([...region.split(' '), '서울시', '서울특별시', '경기도', '근처', '인근', '주변', '일대', '골목', '앞']);
+  const area = plain(stop.area).split(/\s+/).filter((word) => word && !skip.has(word)).slice(0, 2).join(' ');
+  // 식당과 카페 이름은 AI가 지어내거나 없어진 곳일 때가 많아서 쓰지 않는다.
+  let landmark = category === '즐길거리' ? plain(stop.landmark) : '';
+  // "종로구 미술관"처럼 이름이 아니라 종류만 적은 것도 이름으로 보지 않는다.
+  const rest = landmark.split(/\s+/).filter((word) => !skip.has(word) && word !== area).join(' ');
+  if (!rest || kinds.includes(rest)) landmark = '';
+  return { ...stop, category, landmark, name: landmark || [area, kind].filter(Boolean).join(' ') };
 }
 
 /** 아직 다 오지 않은 JSON에서 끝까지 적힌 장소가 몇 곳인지 센다. */
@@ -165,11 +189,13 @@ export type Write = (prompt: string, schema: object, signal: AbortSignal) => Asy
  * 무료로 쓸 수 있는 횟수는 모델마다 따로 센다.
  */
 const MODELS = [
-  { model: 'gemini-helium', thinking_level: 'low' },
+  // low로 두면 첫 글자가 12초 넘게 걸려서 예비 AI가 대신 답할 때가 많다.
+  { model: 'gemini-helium', thinking_level: 'minimal' },
   { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal' },
+  { model: 'gemini-3.8-flash', thinking_level: 'low' },
 ] as const;
 
-/** 이만큼 기다려도 첫 글자가 안 오면 다음 AI도 함께 부른다. */
+/** 이만큼 글이 안 오면 다음 AI도 함께 부른다. 셋이 모두 답이 없어도 화면이 그만두는 1분 전에 끝난다. */
 const LATE_MS = 12_000;
 
 export const geminiWriters = (ai: GoogleGenAI): Write[] =>
@@ -201,16 +227,29 @@ export const geminiWriters = (ai: GoogleGenAI): Write[] =>
   );
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const SILENT = '답 없음';
+/** 왜 안 됐는지 휴대폰 화면만 보고도 알 수 있게 덧붙이는 번호 */
+const codeOf = (error: unknown) => /\b[45]\d\d\b/.exec(messageOf(error))?.[0] ?? (messageOf(error) === SILENT ? SILENT : '답 이상');
 const BAD_KEY = /PERMISSION_DENIED|API_KEY_INVALID|API key|\b40[13]\b/i;
 const USED_UP = /RESOURCE_EXHAUSTED|\b429\b/i;
 
 function explain(message: string): { status: number; error: string } {
   if (BAD_KEY.test(message)) return { status: 403, error: 'AI Studio의 Secrets에서 GEMINI_API_KEY를 확인해주세요.' };
-  if (USED_UP.test(message)) return { status: 429, error: 'AI를 쓸 수 있는 횟수를 다 썼어요. 조금 뒤나 내일 다시 해주세요.' };
+  if (USED_UP.test(message)) return { status: 429, error: 'AI를 잠깐 너무 많이 썼어요. 1분쯤 뒤에 다시 해주세요. 그래도 안 되면 오늘 쓸 수 있는 횟수를 다 쓴 거예요.' };
+  if (message === SILENT) return { status: 504, error: 'AI가 답을 주지 않았어요. 잠시 뒤에 다시 해주세요.' };
   return { status: 502, error: 'AI가 코스를 쓰다가 멈췄어요.' };
 }
 
-/** 앞의 AI가 실패하거나 늦으면 다음 AI를 부르고, 먼저 다 쓴 답을 돌려준다. 남은 AI는 멈춘다. */
+class AllFailed extends Error {
+  constructor(readonly errors: unknown[]) {
+    super(messageOf(errors.find((e) => USED_UP.test(messageOf(e))) ?? errors[errors.length - 1]));
+  }
+}
+
+/**
+ * 앞의 AI가 실패하거나 조용하면 다음 AI를 부르고, 먼저 다 쓴 답을 돌려준다. 남은 AI는 멈춘다.
+ * 쓰다가 중간에 조용해져도 똑같이 본다. lateMs의 두 배 동안 조용하면 그 AI는 포기한다.
+ */
 async function firstAnswer<T>(
   writers: Write[],
   read: (write: Write, signal: AbortSignal, onText: () => void) => Promise<T>,
@@ -219,6 +258,11 @@ async function firstAnswer<T>(
 ): Promise<T> {
   const rest = new AbortController();
   const timers = new Set<NodeJS.Timeout>();
+  const after = (ms: number, act: () => void) => {
+    const timer = setTimeout(act, ms);
+    timers.add(timer);
+    return timer;
+  };
   try {
     return await new Promise<T>((resolve, reject) => {
       const errors: unknown[] = [];
@@ -229,17 +273,31 @@ async function firstAnswer<T>(
         const write = writers[next];
         next += 1;
         running += 1;
-        const timer = setTimeout(call, lateMs);
-        timers.add(timer);
-        const calm = () => clearTimeout(timer);
-        read(write, AbortSignal.any([signal, rest.signal]), calm).then(resolve, (error) => {
-          calm();
+        const own = new AbortController();
+        let late: NodeJS.Timeout | undefined;
+        let gone: NodeJS.Timeout | undefined;
+        const hush = () => {
+          clearTimeout(late);
+          clearTimeout(gone);
+        };
+        const silence = new Promise<never>((_, giveUp) => {
+          const listen = () => {
+            hush();
+            late = after(lateMs, call);
+            gone = after(lateMs * 2, () => giveUp(new Error(SILENT)));
+          };
+          listen();
+          read(write, AbortSignal.any([signal, rest.signal, own.signal]), listen).then(resolve, giveUp);
+        });
+        silence.catch((error) => {
+          hush();
+          own.abort();
           running -= 1;
           errors.push(error);
           if (!signal.aborted && !rest.signal.aborted) console.error('[ai]', messageOf(error).slice(0, 300));
           if (signal.aborted) reject(error);
           else if (next < writers.length) call();
-          else if (running === 0) reject(errors.find((e) => USED_UP.test(messageOf(e))) ?? error);
+          else if (running === 0) reject(new AllFailed(errors));
         });
       };
       call();
@@ -289,7 +347,7 @@ export const recommend = (writersNow: () => Write[], lateMs = LATE_MS) => async 
         }
         const made = JSON.parse(json) as { stops?: unknown };
         if (!Array.isArray(made?.stops) || made.stops.length === 0) throw new Error('no stops');
-        return made;
+        return { ...made, stops: made.stops.map((stop) => nameStop(stop, text(body.region, 60))) };
       },
       abort.signal,
       lateMs,
@@ -298,7 +356,8 @@ export const recommend = (writersNow: () => Write[], lateMs = LATE_MS) => async 
     else res.json({ recommendation });
   } catch (error) {
     if (abort.signal.aborted) return;
-    const { status, error: why } = explain(messageOf(error));
+    const { status, error: said } = explain(messageOf(error));
+    const why = error instanceof AllFailed ? `${said} (${error.errors.map(codeOf).join(', ')})` : said;
     if (live) res.end(`${JSON.stringify({ error: why })}\n`);
     else res.status(status).json({ error: why });
   }

@@ -138,7 +138,7 @@ export function courseFromAi(rec: AiRecommendation, regionGroup: RegionGroup, di
       place: s.name,
       note: s.description || s.signaturePick,
       query: s.name.includes(district) ? s.name : `${district} ${s.name}`,
-      kind: 'place',
+      kind: s.landmark ? 'place' : 'pick',
     })),
   };
 }
