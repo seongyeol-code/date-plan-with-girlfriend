@@ -17,6 +17,7 @@ import {
 import type { User } from 'firebase/auth';
 import { db, logFirestoreError } from '../firebase';
 import type { DiaryDraft, DiaryEntry } from '../types';
+import { cleanPhotoIds } from '../utils/diary';
 
 const LOCAL_DIARY_KEY = 'oneuleodi_couple_diary_v1';
 const LEGACY_ROULETTE_KEY = 'oneuleodi_custom_roulette_v1';
@@ -103,6 +104,7 @@ function toDiaryEntry(uid: string, id: string, data: DocumentData): DiaryEntry {
     rating: Number(data.rating ?? 5),
     memo: String(data.memo ?? ''),
     photoKey: data.photoKey ?? 'seongsu',
+    photoIds: cleanPhotoIds(data.photoIds),
     createdAtMs: toMs(data.createdAt),
     updatedAtMs: toMs(data.updatedAt),
   };
@@ -137,8 +139,11 @@ export async function fetchCloudDiary(uid: string): Promise<DiaryEntry[]> {
 
 /** 규칙이 정해진 필드만 받으므로 필요한 것만 골라 보낸다. */
 function payload(draft: DiaryDraft) {
-  const { title, visitedDate, regionGroup, areaName, weather, setting, places, rating, memo, photoKey } = draft;
-  return { title, visitedDate, regionGroup, areaName, weather, setting, places, rating, memo, photoKey };
+  const { title, visitedDate, regionGroup, areaName, weather, setting, places, rating, memo, photoKey, photoIds } = draft;
+  return {
+    title, visitedDate, regionGroup, areaName, weather, setting, places, rating, memo, photoKey,
+    ...(photoIds && { photoIds }),
+  };
 }
 
 export async function createCloudDiary(uid: string, id: string, draft: DiaryDraft): Promise<void> {
@@ -164,7 +169,7 @@ export async function updateCloudDiary(uid: string, id: string, draft: DiaryDraf
   }
 }
 
-/** 내용은 그대로 두고 수정 시각만 새로 적는다. */
+/** 내용은 그대로 두고 수정 시각만 새로 적는다. 보고 있던 상대 화면이 사진을 다시 읽게 된다. */
 export async function touchCloudDiary(uid: string, id: string): Promise<void> {
   try {
     await updateDoc(doc(db, 'users', uid, 'diaryEntries', id), { updatedAt: serverTimestamp() });

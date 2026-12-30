@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import type { DiaryDraft, DiaryEntry, PlannerState } from '../types';
+import type { DiaryDraft, DiaryEntry, PickedPhoto, PlannerState } from '../types';
 import {
   byNewest,
   createCloudDiary,
@@ -23,22 +23,24 @@ import {
   saveLocalPlanner,
 } from '../services/plannerService';
 import {
-  deleteCloudPhoto,
-  deleteLocalPhoto,
   loadCloudPhoto,
   loadLocalPhoto,
+  markUnsent,
+  removePhotos,
   saveCloudPhoto,
-  saveLocalPhoto,
+  storePhotos,
+  unsentPhotos,
 } from '../services/photoService';
 import { emptyPlanner, mergePlanner, sanitizePlanner } from '../utils/planner';
 import { withTimeout } from '../utils/async';
-import { validateDiary } from '../utils/diary';
+import { photoIdsOf, validateDiary } from '../utils/diary';
 
 const NOTICE = {
   diaryOffline: '클라우드에 올리지 못한 기록은 이 기기에 두었어요. 다음에 열 때 다시 올릴게요.',
   diaryUnavailable: '계정에 있는 기록을 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침해주세요.',
   plannerOffline: '찜과 일정은 아직 이 기기에만 저장돼요.',
-  photoOffline: '사진은 이 기기에만 저장했어요.',
+  photoLate: (count: number) => `사진 ${count}장은 이 기기에만 저장했두.`,
+  photoLost: (count: number) => `기록은 남겼지만 사진 ${count}장은 저장하지 못했어요.`,
 };
 
 function withLegacyRoulette(state: PlannerState): PlannerState {
@@ -54,17 +56,27 @@ function withLegacyRoulette(state: PlannerState): PlannerState {
   });
 }
 
-/** 사진이 바뀌면 기록의 수정 시각도 새로 적어서, 보고 있던 상대 화면이 사진을 다시 읽게 한다. */
-async function uploadPhoto(uid: string, id: string, data: string): Promise<void> {
-  await withTimeout(saveCloudPhoto(uid, id, data));
-  void touchCloudDiary(uid, id);
+/** 지난번에 못 올린 사진을 마저 올리고, 이제 어떤 기록에도 없는 사진은 치운다. */
+async function sendUnsentPhotos(uid: string, inCloud: DiaryEntry[], onDevice: DiaryEntry[]): Promise<void> {
+  const has = (id: string) => (entry: DiaryEntry) => photoIdsOf(entry).includes(id);
+  for (const id of unsentPhotos(uid)) {
+    const entry = inCloud.find(has(id));
+    if (!entry) {
+      if (!onDevice.some(has(id))) await removePhotos(uid, [id]);
+      continue;
+    }
+    const data = await loadLocalPhoto(id);
+    if (data) {
+      await withTimeout(saveCloudPhoto(uid, id, data));
+      void touchCloudDiary(uid, entry.id);
+    }
+    markUnsent(uid, [id], false);
+  }
 }
 
 function toEntry(id: string, ownerId: string, draft: DiaryDraft, createdAtMs = Date.now()): DiaryEntry {
   return { ...draft, id, ownerId, createdAtMs, updatedAtMs: Date.now() };
 }
-
-export type PhotoChange = { type: 'keep' } | { type: 'remove' } | { type: 'set'; data: string };
 
 export function useCoupleData(user: User | null, authReady: boolean) {
   const uid = user?.uid ?? null;
@@ -72,7 +84,6 @@ export function useCoupleData(user: User | null, authReady: boolean) {
   const [planner, setPlanner] = useState<PlannerState>(emptyPlanner);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
-  const [photoVersion, setPhotoVersion] = useState(0);
 
   const plannerNow = useRef(planner);
   const entriesNow = useRef(entries);
@@ -127,8 +138,7 @@ export function useCoupleData(user: User | null, authReady: boolean) {
             await withTimeout(createCloudDiary(account.uid, entry.id, clean));
             cloudIds.current.add(entry.id);
             moved.push({ ...entry, ...clean, ownerId: account.uid });
-            const photo = await loadLocalPhoto(entry.id);
-            if (photo) await uploadPhoto(account.uid, entry.id, photo).catch(() => undefined);
+            markUnsent(account.uid, photoIdsOf(entry), true);
           } catch {
             left.push(entry);
           }
@@ -136,6 +146,7 @@ export function useCoupleData(user: User | null, authReady: boolean) {
         if (local.length > 0) saveLocalDiary(left);
         if (!alive) return;
         showEntries([...cloud, ...moved, ...left]);
+        void sendUnsentPhotos(account.uid, [...cloud, ...moved], left).catch(() => undefined);
         if (left.length > 0) setNotice(NOTICE.diaryOffline);
       } catch {
         if (!alive) return;
@@ -219,24 +230,41 @@ export function useCoupleData(user: User | null, authReady: boolean) {
 
   /**
    * 새 기록은 클라우드에 못 올리면 이 기기에 남긴다. 이미 클라우드에 있던 기록을 고치다 실패하면 예외를 던진다.
-   * 클라우드에 새로 올린 기록이면 그 id를 돌려준다.
+   * photos가 null이면 사진은 그대로 둔다. 클라우드에 새로 올린 기록이면 그 id를 돌려준다.
    */
   const saveEntry = useCallback(
-    async (draft: DiaryDraft, editingId: string | null, photo: PhotoChange): Promise<string | null> => {
+    async (
+      draft: DiaryDraft,
+      editingId: string | null,
+      photos: PickedPhoto[] | null,
+      onUpload: (now: number, of: number) => void,
+    ): Promise<string | null> => {
       let added: string | null = null;
       const id = editingId ?? makeId('diary');
       const before = entriesNow.current.find((e) => e.id === id);
-      const entry = toEntry(id, uid ?? 'local-guest', draft, before?.createdAtMs);
+      const account = uid && (before ? cloudIds.current.has(id) : diaryOnline.current) ? uid : null;
 
-      if (before && cloudIds.current.has(id) && uid) {
+      // 사진을 먼저 올려야 상대가 기록을 볼 때 사진이 빠져 있지 않다.
+      const fresh = (photos ?? []).flatMap((p): [string, string][] => (p.data ? [[p.id, p.data]] : []));
+      const { late, lost } = await storePhotos(account, fresh, onUpload);
+      const photoIds = photos ? photos.map((p) => p.id).filter((x) => !lost.includes(x)) : draft.photoIds;
+      const entry = toEntry(id, uid ?? 'local-guest', { ...draft, photoIds }, before?.createdAtMs);
+
+      if (account && before) {
         try {
-          await withTimeout(updateCloudDiary(uid, id, draft));
-        } catch {
-          throw new Error('클라우드에 저장하지 못했어요. 인터넷 연결을 확인하고 다시 눌러주세요.');
+          await withTimeout(updateCloudDiary(account, id, entry));
+        } catch (error) {
+          markUnsent(account, fresh.map(([x]) => x), true);
+          const denied = (error as { code?: string }).code === 'permission-denied';
+          throw new Error(
+            denied
+              ? '앱의 보안 규칙(firestore.rules)을 배포한 뒤 다시 눌러주세요.'
+              : '클라우드에 저장하지 못했어요. 인터넷 연결을 확인하고 다시 눌러주세요.',
+          );
         }
-      } else if (!before && uid && diaryOnline.current) {
+      } else if (account) {
         try {
-          await withTimeout(createCloudDiary(uid, id, draft));
+          await withTimeout(createCloudDiary(account, id, entry));
           cloudIds.current.add(id);
           added = id;
         } catch {
@@ -247,25 +275,11 @@ export function useCoupleData(user: User | null, authReady: boolean) {
         keepOnDevice(entry);
       }
 
-      if (photo.type === 'set') {
-        photoCache.current.set(id, photo.data);
-        const onDevice = await saveLocalPhoto(id, photo.data).then(() => true, () => false);
-        let inCloud = false;
-        if (uid && cloudIds.current.has(id)) {
-          inCloud = await uploadPhoto(uid, id, photo.data).then(() => true, () => false);
-          if (onDevice && !inCloud) setNotice(NOTICE.photoOffline);
-        }
-        if (!onDevice && !inCloud) setNotice('기록은 남겼지만 사진은 저장하지 못했어요.');
-      } else if (photo.type === 'remove') {
-        photoCache.current.set(id, null);
-        await deleteLocalPhoto(id);
-        if (uid && cloudIds.current.has(id)) {
-          await deleteCloudPhoto(uid, id);
-          void touchCloudDiary(uid, id);
-        }
-      }
+      for (const [x, data] of fresh) photoCache.current.set(x, data);
+      if (photos && before) void removePhotos(account, photoIdsOf(before).filter((x) => !photoIds?.includes(x)));
+      if (lost.length > 0) setNotice(NOTICE.photoLost(lost.length));
+      else if (late.length > 0 && cloudIds.current.has(id)) setNotice(NOTICE.photoLate(late.length));
 
-      setPhotoVersion((n) => n + 1);
       showEntries([entry, ...entriesNow.current.filter((e) => e.id !== id)]);
       return added;
     },
@@ -274,19 +288,19 @@ export function useCoupleData(user: User | null, authReady: boolean) {
 
   const deleteEntry = useCallback(
     async (id: string): Promise<void> => {
-      if (uid && cloudIds.current.has(id)) {
+      const entry = entriesNow.current.find((e) => e.id === id);
+      const account = uid && cloudIds.current.has(id) ? uid : null;
+      if (account) {
         try {
-          await withTimeout(deleteCloudDiary(uid, id));
+          await withTimeout(deleteCloudDiary(account, id));
         } catch {
           throw new Error('지우지 못했어요. 인터넷 연결을 확인하고 다시 눌러주세요.');
         }
         cloudIds.current.delete(id);
-        void deleteCloudPhoto(uid, id);
       } else {
         saveLocalDiary(loadLocalDiary().filter((e) => e.id !== id));
       }
-      photoCache.current.delete(id);
-      await deleteLocalPhoto(id);
+      if (entry) await removePhotos(account, photoIdsOf(entry));
       showEntries(entriesNow.current.filter((e) => e.id !== id));
     },
     [uid, showEntries],
@@ -294,17 +308,19 @@ export function useCoupleData(user: User | null, authReady: boolean) {
 
   /** 상대가 올린 사진은 클라우드에서만 읽고 이 기기에 남기지 않는다. */
   const loadPhoto = useCallback(
-    async (entry: Pick<DiaryEntry, 'id' | 'ownerId' | 'updatedAtMs'>): Promise<string | null> => {
+    async (entry: Pick<DiaryEntry, 'id' | 'ownerId' | 'updatedAtMs'>, photoId: string): Promise<string | null> => {
       const { id, ownerId } = entry;
-      const theirs = !entriesNow.current.some((e) => e.id === id);
       const cache = photoCache.current;
-      const key = theirs ? `${id}@${entry.updatedAtMs}` : id;
-      const cached = cache.get(key);
+      // 사진은 한번 올리면 바뀌지 않는다. 없던 사진은 기록이 바뀌면 다시 찾아본다.
+      const missing = `${photoId}@${entry.updatedAtMs}`;
+      const cached = cache.get(photoId) ?? cache.get(missing);
       if (cached !== undefined) return cached;
-      let data = theirs ? await loadCloudPhoto(ownerId, id) : await loadLocalPhoto(id);
-      if (!data && !theirs && uid && cloudIds.current.has(id)) data = await loadCloudPhoto(uid, id);
-      cache.set(key, data);
-      return data;
+      const theirs = !entriesNow.current.some((e) => e.id === id);
+      let data: string | null | undefined = theirs ? null : await loadLocalPhoto(photoId);
+      if (!data && theirs) data = await loadCloudPhoto(ownerId, photoId);
+      else if (!data && uid && cloudIds.current.has(id)) data = await loadCloudPhoto(uid, photoId);
+      if (data !== undefined) cache.set(data ? photoId : missing, data);
+      return data ?? null;
     },
     [uid],
   );
@@ -319,6 +335,5 @@ export function useCoupleData(user: User | null, authReady: boolean) {
     saveEntry,
     deleteEntry,
     loadPhoto,
-    photoVersion,
   };
 }

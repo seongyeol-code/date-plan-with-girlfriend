@@ -7,7 +7,7 @@ import { courseForDistrict, courseFromAi, courseIdByName, filterCourses, pickNew
 import { WEATHER_HEADLINES } from '../data/headlines';
 import { COURSE_PHOTOS, LICENSE_URLS, photoOf, photoUrl } from '../data/photos';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
-import { splitPlaces, validateDiary } from './diary';
+import { cleanPhotoIds, DIARY_LIMITS, photoIdsOf, splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
 import { pathOf, stackFor, type Route } from '../hooks/useRoute';
 import { addPlan, emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
@@ -222,6 +222,16 @@ test('다이어리: 가운뎃점이 든 이름을 쪼개지 않고, 빠진 값�
   assert.equal(bad.clean, null);
   assert.ok(bad.errors.title && bad.errors.visitedDate);
   assert.equal(validateDiary({ ...draft, places: Array.from({ length: 12 }, (_, i) => `곳 ${i}`) }).clean?.places.length, 8);
+});
+
+test('기록 사진: 5장까지만 남기고, 예전 기록의 사진 한 장도 찾는다', () => {
+  assert.equal(DIARY_LIMITS.PHOTOS, 5);
+  assert.deepEqual(cleanPhotoIds(['a', 'a', 1, 'b/c', '', 'b', 'c', 'd', 'e', 'f']), ['a', 'b', 'c', 'd', 'e']);
+  for (const none of [undefined, null, 'a', {}]) assert.equal(cleanPhotoIds(none), undefined);
+  assert.deepEqual(photoIdsOf({ id: 'diary_1' }), ['diary_1']);
+  assert.deepEqual(photoIdsOf({ id: 'diary_1', photoIds: [] }), []);
+  assert.deepEqual(validateDiary({ ...draft, photoIds: ['b', 'a'] }).clean?.photoIds, ['b', 'a']);
+  assert.ok(!('photoIds' in validateDiary(draft).clean!)); // 목록이 없던 기록에 빈 목록을 만들지 않는다.
 });
 
 test('찜과 일정: 망가진 값은 버리고, 로그인하면 이 기기 것과 합친다', () => {

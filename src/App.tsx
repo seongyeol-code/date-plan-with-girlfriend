@@ -174,7 +174,6 @@ function AppShell() {
             onFirstMetDate={couple.setFirstMet}
             onAuth={handleAuth}
             loadPhoto={data.loadPhoto}
-            photoVersion={data.photoVersion}
             feedbackOf={reactions.of}
             isNew={reactions.isNew}
             push={push}
@@ -289,7 +288,6 @@ function AppShell() {
             onConnect={() => go({ view: 'connect', id: 'start' })}
             toComments={route.part === 'comments'}
             loadPhoto={data.loadPhoto}
-            photoVersion={data.photoVersion}
             onBack={() => back({ view: 'us' })}
           />
         );
@@ -307,8 +305,8 @@ function AppShell() {
             plan={plan ?? null}
             weather={weather.report?.condition ?? null}
             loadPhoto={data.loadPhoto}
-            onSave={async (draft, photo) => {
-              const added = await data.saveEntry(draft, entry?.id ?? null, photo);
+            onSave={async (draft, photos, onUpload) => {
+              const added = await data.saveEntry(draft, entry?.id ?? null, photos, onUpload);
               if (added && couple.partnerId && couple.couple) announce(couple.couple.id, 'entries', added);
               // 기록을 남긴 일정은 예정 목록에서 뺀다.
               if (plan) couple.removePlan(plan.id);

@@ -10,7 +10,7 @@
 6. **Strict Schema & Size Guards**: Every string has bounded length (`maxLength`), every array is bounded (`1..8`), all IDs match `^[a-zA-Z0-9_\-]+$`, and no unapproved shadow fields are accepted (`hasOnly`).
 
 7. **Planner**: `/users/{userId}/planner/main` holds saved courses, upcoming dates, the first-met date, taste and roulette pool. Only the owner can read or write it, list sizes are bounded, and no other document id is accepted.
-8. **Diary Photos**: `/users/{userId}/diaryPhotos/{entryId}` stores one resized photo per diary entry. Only the owner can write or delete it, the owner and the linked partner can read it, and `image` is limited to 900,000 characters.
+8. **Diary Photos**: `/users/{userId}/diaryPhotos/{photoId}` stores one resized photo. A diary entry lists its photos, up to 5, in the optional `photoIds`, and every id there must be a valid document id. Entries written before that field keep their only photo under the entry's own id. Only the owner can write or delete it, the owner and the linked partner can read it, and `image` is limited to 900,000 characters.
 9. **Couple Link**: Two accounts share data only after both agree. The inviter creates `/couples/{coupleId}` (`waiting`), `/invites/{code}` and their own `/users/{uid}/couple/main` in one batch. The invited account joins with the code, which sets `active` and writes their own link in the same batch. Partner reads require the owner's link to point at an `active` couple that contains both uids, so ending the couple stops access at once.
 10. **Invites**: Codes are 8 characters from a 32-letter alphabet, expire within a day, cannot be listed, and work once. A couple never has more than two members, and nobody can add another account.
 11. **Shared Plans**: Only the two members of an `active` couple can add, change or remove `/couples/{coupleId}/plans/{planId}`. After the couple ends the plans stay readable to both members so each can keep a copy.
@@ -31,7 +31,7 @@
 8. **Client-Spoofed Timestamp**: `CREATE /users/uid1/diaryEntries/e1` with `createdAt: "2020-01-01T00:00:00Z"` instead of `request.time`.
 9. **Immutable Field Tampering**: `UPDATE /users/uid1/diaryEntries/e1` modifying `ownerId` or `createdAt`.
 10. **Value Poisoning on Update**: `UPDATE /users/uid1/diaryEntries/e1` setting `rating: 99` or `memo` > 1000 chars.
-11. **Unbounded Array Injection**: `CREATE /users/uid1/diaryEntries/e1` with `places` length 9 or non-string first item.
+11. **Unbounded Array Injection**: `CREATE /users/uid1/diaryEntries/e1` with `places` length 9 or non-string first item, or `photoIds` length 6 or holding anything but valid ids.
 12. **Invalid Enum / Date Format**: `CREATE /users/uid1/diaryEntries/e1` with `regionGroup: "부산"` or `visitedDate: "2026/12/17"`.
 13. **Self-Invited Join**: `UPDATE /couples/c1` adding `uid3` without a matching, unexpired invite, or when the couple already has two members.
 14. **Forced Link**: `UPDATE /couples/c1` by the inviter to add `uid2`, who never entered the code.

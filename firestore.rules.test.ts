@@ -74,7 +74,8 @@ test('내 기록: 나만 읽고 쓰며, 형식이 틀리면 거부한다', () =>
   }
   const bad: Doc[] = [
     { ownerId: 'stranger' }, { isAdmin: true }, { createdAt: timestamp(0) }, { rating: 99 }, { rating: 4.5 }, { memo: 'a'.repeat(1001) },
-    { places: Array(9).fill('a') }, { places: [] }, { places: [1] }, { regionGroup: '부산' }, { visitedDate: '2026/12/17' }, { title: '' },
+    { places: Array(9).fill('a') }, { places: [] }, { places: [1] },
+    { photoIds: Array(6).fill('a') }, { photoIds: ['a', 1] }, { photoIds: ['a', 'b', 'c', 'd', '../x'] }, { photoIds: [''] }, { photoIds: 'a' }, { photoIds: null }, { regionGroup: '부산' }, { visitedDate: '2026/12/17' }, { title: '' },
   ];
   for (const more of bad) deny(() => set(me, 'users/me/diaryEntries/x', diary('me', more)));
   deny(() => set(me, 'users/me/diaryEntries/evil!id', diary('me')));
@@ -87,6 +88,24 @@ test('내 기록: 나만 읽고 쓰며, 형식이 틀리면 거부한다', () =>
   }
   deny(() => set(me, 'users/me/diaryEntries/x', diary('me', { updatedAt: timestamp(0) })));
   allow(() => remove(me, 'users/me/diaryEntries/d1'));
+});
+
+test('사진 여러 장: 5장까지 순서대로 적고, 이어진 상대만 볼 수 있다', () => {
+  const five = ['d1', 'photo_1', 'photo_2', 'photo_3', 'photo-4'];
+  for (const photoIds of [[], ['photo_1'], five]) allow(() => set(me, 'users/me/diaryEntries/x', diary('me', { photoIds })));
+  allow(() => update(me, 'users/me/diaryEntries/d1', { photoIds: five, updatedAt: SERVER_TIME }));
+  allow(() => update(me, 'users/me/diaryEntries/d1', { photoIds: five.toReversed(), updatedAt: SERVER_TIME }));
+  deny(() => update(me, 'users/me/diaryEntries/d1', { photoIds: [...five, 'photo_5'], updatedAt: SERVER_TIME }));
+  allow(() => set(me, 'users/me/diaryPhotos/photo_1', photo('me')));
+  for (const other of [null, partner, stranger]) {
+    deny(() => db.get(other, 'users/me/diaryPhotos/photo_1'));
+    deny(() => update(other, 'users/me/diaryEntries/d1', { photoIds: [], updatedAt: SERVER_TIME }));
+  }
+  connect();
+  allow(() => db.get(partner, 'users/me/diaryPhotos/photo_1'));
+  deny(() => update(partner, 'users/me/diaryEntries/d1', { photoIds: [], updatedAt: SERVER_TIME }));
+  deny(() => remove(partner, 'users/me/diaryPhotos/photo_1'));
+  deny(() => db.get(stranger, 'users/me/diaryPhotos/photo_1'));
 });
 
 test('찜과 사진: 크기 제한이 앱과 같다', () => {

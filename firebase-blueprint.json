@@ -107,6 +107,10 @@
             "suwon"
           ]
         },
+        "photoIds": {
+          "type": "array",
+          "description": "Optional. Ids of up to 5 DiaryPhoto documents in display order; the first is the cover. Entries written before this field have at most one photo, stored under the entry's own id."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -235,7 +239,7 @@
     },
     "DiaryPhoto": {
       "title": "DiaryPhoto",
-      "description": "One resized JPEG (data URL) attached to a diary entry. Shares the entry's id.",
+      "description": "One resized JPEG (data URL) attached to a diary entry, which lists it in photoIds.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -621,11 +625,11 @@
       },
       "description": "Single document 'main' with the account's plans and preferences."
     },
-    "/users/{userId}/diaryPhotos/{entryId}": {
+    "/users/{userId}/diaryPhotos/{photoId}": {
       "schema": {
         "$ref": "#/entities/DiaryPhoto"
       },
-      "description": "Private photo for the diary entry with the same id. The linked partner can read it."
+      "description": "Private photo listed in a diary entry's photoIds. The linked partner can read it."
     },
     "/users/{userId}/couple/{docId}": {
       "schema": {

@@ -3,10 +3,11 @@ import { Heart } from 'lucide-react';
 import type { ReactionStatus } from '../hooks/useReactions';
 import type { DiaryEntry, EntryComment } from '../types';
 import { longDate } from '../utils/dates';
-import { RATING_WORDS } from '../utils/diary';
+import { photoIdsOf, RATING_WORDS } from '../utils/diary';
 import type { EntryFeedback } from '../utils/reactions';
 import { Comments } from './Comments';
 import { EntryPhoto, type LoadPhoto } from './EntryPhoto';
+import { PhotoSlides } from './PhotoSlides';
 import { ReactionBar } from './ReactionBar';
 import { BackButton, button } from './ui';
 
@@ -28,12 +29,11 @@ interface Props {
   /** 댓글 알림을 눌러서 열었으면 댓글이 보이게 내려간다. */
   toComments: boolean;
   loadPhoto: LoadPhoto;
-  photoVersion: number;
   onBack: () => void;
 }
 
 export function EntryView(props: Props) {
-  const { entry, onEdit, uid, partnerName, status, feedback, onSeen, toComments, loadPhoto, photoVersion, onBack } = props;
+  const { entry, onEdit, uid, partnerName, status, feedback, onSeen, toComments, loadPhoto, onBack } = props;
   const places = entry.places.join(' → ');
   const { newsAtMs } = feedback;
   const commentInput = useRef<HTMLTextAreaElement>(null);
@@ -49,12 +49,11 @@ export function EntryView(props: Props) {
   return (
     <article className={`flex flex-col gap-5 max-w-[480px] mx-auto md:pb-6 ${talking ? 'pb-40' : 'pb-6'}`}>
       <div className="relative -mx-5 -mt-5 md:mx-0 md:mt-0">
-        <EntryPhoto
-          entry={entry}
-          version={photoVersion}
-          loadPhoto={loadPhoto}
-          className="block w-full h-[clamp(240px,44vh,420px)] md:rounded-3xl"
-        />
+        {photoIdsOf(entry).length > 1 ? (
+          <PhotoSlides key={entry.id} entry={entry} loadPhoto={loadPhoto} />
+        ) : (
+          <EntryPhoto entry={entry} loadPhoto={loadPhoto} className="block w-full h-[clamp(240px,44vh,420px)] md:rounded-3xl" />
+        )}
         <BackButton onClick={onBack} className="absolute left-4 top-4 bg-white" />
         {onEdit && (
           <button type="button" onClick={onEdit} className={`${button.pill} absolute right-4 top-4`}>

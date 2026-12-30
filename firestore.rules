@@ -214,6 +214,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // 기록에 붙인 사진의 id 목록. 없어도 되고, 있으면 5장까지다.
+    function isPhotoIdAt(ids, i) {
+      return ids.size() <= i || isValidId(ids[i]);
+    }
+
+    function isPhotoList(ids) {
+      return ids is list
+        && ids.size() <= 5
+        && isPhotoIdAt(ids, 0)
+        && isPhotoIdAt(ids, 1)
+        && isPhotoIdAt(ids, 2)
+        && isPhotoIdAt(ids, 3)
+        && isPhotoIdAt(ids, 4);
+    }
+
     function isValidDiaryEntry(data, userId) {
       return data.keys().hasAll([
           'ownerId', 'title', 'visitedDate', 'regionGroup', 'areaName',
@@ -222,9 +237,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'title', 'visitedDate', 'regionGroup', 'areaName',
-          'weather', 'setting', 'places', 'rating', 'memo', 'photoKey',
+          'weather', 'setting', 'places', 'rating', 'memo', 'photoKey', 'photoIds',
           'createdAt', 'updatedAt'
         ])
+        && isPhotoList(data.get('photoIds', []))
         && data.ownerId is string
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
@@ -362,7 +378,7 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'visitedDate', 'regionGroup', 'areaName',
-              'weather', 'setting', 'places', 'rating', 'memo', 'photoKey', 'updatedAt'
+              'weather', 'setting', 'places', 'rating', 'memo', 'photoKey', 'photoIds', 'updatedAt'
             ])
           );
         allow delete: if isVerifiedUser()
@@ -389,23 +405,23 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Collection 5: /users/{userId}/diaryPhotos/{entryId} (다이어리 기록에 붙인 사진)
-      match /diaryPhotos/{entryId} {
+      // Collection 5: /users/{userId}/diaryPhotos/{photoId} (다이어리 기록에 붙인 사진)
+      match /diaryPhotos/{photoId} {
         allow get: if isSignedIn()
           && isValidId(userId)
-          && isValidId(entryId)
+          && isValidId(photoId)
           && (isOwner(userId) || isPartnerOf(userId));
         allow list: if false;
         allow create, update: if isVerifiedUser()
           && isValidId(userId)
-          && isValidId(entryId)
+          && isValidId(photoId)
           && isOwner(userId)
           && isValidDiaryPhoto(incoming(), userId)
           && incoming().updatedAt == request.time
           && parentUserExists(userId);
         allow delete: if isVerifiedUser()
           && isValidId(userId)
-          && isValidId(entryId)
+          && isValidId(photoId)
           && isOwner(userId);
       }
 
