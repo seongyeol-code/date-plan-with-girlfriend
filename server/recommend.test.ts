@@ -138,7 +138,7 @@ test('첫 AI가 늦거나 실패하면 다음 AI를 부르고, 먼저 끝난 답
   // 조용하면 다음 AI도 부르고, 진 쪽은 멈춘다.
   assert.equal(await go(writer('a', 5_000, course), writer('b', 10, other)), '두 번째');
   assert.deepEqual(calls, ['a', 'b', 'stop']);
-  assert.equal(await go(writer('a', 120, course), writer('b', 5_000, other)), course.courseTitle);
+  assert.equal(await go(writer('a', 90, course), writer('b', 5_000, other)), course.courseTitle);
   assert.deepEqual(calls, ['a', 'b', 'stop']);
   // 쓰다가 멈춰도 다음 AI를 부른다.
   assert.equal(await go(writer('a', 0, course, 5_000), writer('b', 0, other)), '두 번째');
