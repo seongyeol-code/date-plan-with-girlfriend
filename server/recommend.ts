@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import type { GoogleGenAI } from '@google/genai';
-import { toPicks, type AiPicks } from '../src/data/aiOptions';
+import { SEARCH_KINDS, toPicks, type AiPicks } from '../src/data/aiOptions';
 
 const text = (value: unknown, max: number) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 
@@ -95,7 +95,8 @@ export function buildPrompt(body: Record<string, unknown>, picks: AiPicks): stri
     musts.length > 0 && `- 꼭 지킬 것: ${spell(musts)}. 날씨 원칙이나 다른 조건과 부딪히면 이것을 먼저 지키세요.`,
     tooMany && `- 고른 것이 많으니 모두 넣으려고 하지 말고, 서로 잘 어울리는 것으로 ${stops}곳만 정하세요.`,
     `반드시 실제 서울/경기 해당 지역 분위기에 어울리는 구체적인 ${mix}을 방문하는 순서대로, 동선이 자연스럽게 이어지게 구성하세요.`,
-    `장소 이름은 사용자가 카카오맵에서 그대로 검색합니다. 미술관, 박물관, 공원, 시장, 영화관, 쇼핑몰처럼 널리 알려진 곳은 "국립현대미술관 서울"처럼 정확한 이름으로 적으세요. 식당과 카페는 실제로 있다고 확신하는 이름만 쓰고, 확신이 없으면 지어내지 말고 "성수동 파스타", "연남동 디저트 카페"처럼 동네와 메뉴로 적으세요. "종로구 미술관", "성남시 양식 레스토랑"처럼 구나 시 이름에 종류만 붙인 말은 쓰지 마세요.`,
+    `사용자는 area와 kind로 카카오맵을 검색해서 가게를 고릅니다. area에는 "인계동", "서촌"처럼 동네 이름만 적고, "대형", "감성" 같은 꾸미는 말은 description에만 적으세요. kind는 되도록 구체적인 것을 고르세요. (한식보다 칼국수)`,
+    `landmark에는 "국립현대미술관 서울", "서울숲"처럼 누구나 아는 미술관, 박물관, 공원, 시장, 쇼핑몰의 정확한 이름만 적으세요. 식당과 카페이거나 확신이 없으면 비워 두고, 다른 칸에도 확인하지 못한 가게 이름은 적지 마세요.`,
     `모든 장소는 한 동네나 바로 옆 동네에서 고르세요.`,
   ]
     .filter(Boolean)
@@ -115,13 +116,14 @@ function schemaFor(stops: number) {
           order: { type: 'integer', description: '방문하는 순서. 1부터' },
           timeSlot: { type: 'string', description: '추천 시간대 (예: 12:30 점심, 14:30 카페, 16:30 산책)' },
           category: { type: 'string', enum: ['맛집', '카페', '즐길거리'] },
-          name: { type: 'string', description: '카카오맵에서 검색할 장소 이름. 확신이 없으면 동네와 메뉴 (예: 성수동 파스타)' },
-          neighborhood: { type: 'string', description: '세부 동네/위치 (예: 성수역 3번 출구 도보 6분)' },
+          area: { type: 'string', description: '동네 이름 하나 (예: 인계동, 서촌)' },
+          kind: { type: 'string', enum: Object.values(SEARCH_KINDS).flat(), description: 'category에 맞는 장소 종류' },
+          landmark: { type: 'string', description: '누구나 아는 곳의 정확한 이름. 없으면 빈 글자' },
           indoorOutdoor: { type: 'string', enum: ['실내', '야외', '실내·테라스'] },
           signaturePick: { type: 'string', description: '추천 메뉴 또는 핵심 포인트' },
-          description: { type: 'string', description: '커플에게 추천하는 이유 (1~2문장)' },
+          description: { type: 'string', description: '어떤 곳을 고르면 좋은지, 무엇을 먹거나 하면 좋은지 (1~2문장)' },
         },
-        required: ['order', 'timeSlot', 'category', 'name', 'neighborhood', 'indoorOutdoor', 'signaturePick', 'description'],
+        required: ['order', 'timeSlot', 'category', 'area', 'kind', 'landmark', 'indoorOutdoor', 'signaturePick', 'description'],
       },
     },
     courseTitle: { type: 'string', description: '감각적이고 한눈에 들어오는 한국어 데이트 코스 제목 (25자 이내)' },
@@ -138,6 +140,23 @@ function schemaFor(stops: number) {
     coupleTip: { type: 'string', description: '여자친구와 방문할 때 유용한 실전 팁 (예약, 웨이팅, 주차 또는 복장 팁)' },
   };
   return { type: 'object', properties, required: Object.keys(properties) };
+}
+
+/** 카카오맵에서 찾을 수 있는 이름을 붙인다. AI가 칸에 다른 말을 섞어 적어도 동네와 종류만 남긴다. */
+export function nameStop(raw: unknown, region: string) {
+  const stop = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const plain = (value: unknown) => text(value, 40).replace(/\(.*?\)/g, ' ').split(/[,/·]/)[0].trim();
+  const category = stop.category === '맛집' || stop.category === '카페' ? stop.category : '즐길거리';
+  const kinds: readonly string[] = SEARCH_KINDS[category];
+  const kind = kinds.find((k) => k === stop.kind) ?? (category === '즐길거리' ? '가볼만한곳' : category);
+  const skip = new Set([...region.split(' '), '서울시', '서울특별시', '경기도', '근처', '인근', '주변', '일대', '골목', '앞']);
+  const area = plain(stop.area).split(/\s+/).filter((word) => word && !skip.has(word)).slice(0, 2).join(' ');
+  // 식당과 카페 이름은 AI가 지어내거나 없어진 곳일 때가 많아서 쓰지 않는다.
+  let landmark = category === '즐길거리' ? plain(stop.landmark) : '';
+  // "종로구 미술관"처럼 이름이 아니라 종류만 적은 것도 이름으로 보지 않는다.
+  const rest = landmark.split(/\s+/).filter((word) => !skip.has(word) && word !== area).join(' ');
+  if (!rest || kinds.includes(rest)) landmark = '';
+  return { ...stop, category, landmark, name: landmark || [area, kind].filter(Boolean).join(' ') };
 }
 
 /** 아직 다 오지 않은 JSON에서 끝까지 적힌 장소가 몇 곳인지 센다. */
@@ -328,7 +347,7 @@ export const recommend = (writersNow: () => Write[], lateMs = LATE_MS) => async 
         }
         const made = JSON.parse(json) as { stops?: unknown };
         if (!Array.isArray(made?.stops) || made.stops.length === 0) throw new Error('no stops');
-        return made;
+        return { ...made, stops: made.stops.map((stop) => nameStop(stop, text(body.region, 60))) };
       },
       abort.signal,
       lateMs,

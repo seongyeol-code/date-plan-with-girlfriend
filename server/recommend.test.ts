@@ -4,11 +4,13 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { FIRST_PICKS, MUSTS, PLAYS, toPicks } from '../src/data/aiOptions';
-import { buildPrompt, countStops, geminiWriters, HINTS, planFor, recommend, type Write } from './recommend';
+import { FIRST_PICKS, MUSTS, PLAYS, SEARCH_KINDS, toPicks } from '../src/data/aiOptions';
+import { buildPrompt, countStops, geminiWriters, HINTS, nameStop, planFor, recommend, type Write } from './recommend';
 
-const stop = (name: string) => ({ order: 1, timeSlot: '12:30 점심', category: '맛집', name, neighborhood: '서촌', indoorOutdoor: '실내', signaturePick: '파스타', description: '따옴표 " 와 {괄호}, ] 도 있어요' });
+const stop = (area: string) => ({ order: 1, timeSlot: '12:30 점심', category: '맛집', area, kind: '파스타', landmark: '', indoorOutdoor: '실내', signaturePick: '파스타', description: '따옴표 " 와 {괄호}, ] 도 있어요' });
 const course = { stops: [stop('가'), stop('나'), stop('다')], courseTitle: '서촌 데이트', settingType: 'indoor' };
+/** 이름이 붙어서 화면으로 나가는 코스 */
+const named = { ...course, stops: ['가', '나', '다'].map((area) => ({ ...stop(area), name: `${area} 파스타` })) };
 const pieces = (value: object, size = 7) => JSON.stringify(value).match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')) as string[];
 
 let write: Write | null = null;
@@ -44,16 +46,16 @@ test('장소가 정해질 때마다 알려주고, 마지막에 코스를 보낸�
   write = async function* () { yield* pieces(course); };
   const response = await call({ picks: FIRST_PICKS });
   assert.match(response.headers.get('content-type') ?? '', /x-ndjson/);
-  assert.deepEqual(await linesOf(response), [{ stops: 1, of: 3 }, { stops: 2, of: 3 }, { stops: 3, of: 3 }, { recommendation: course }]);
+  assert.deepEqual(await linesOf(response), [{ stops: 1, of: 3 }, { stops: 2, of: 3 }, { stops: 3, of: 3 }, { recommendation: named }]);
   write = async function* () { yield JSON.stringify(course); };
-  assert.deepEqual(await linesOf(await call({ picks: FIRST_PICKS })), [{ stops: 3, of: 3 }, { recommendation: course }]);
+  assert.deepEqual(await linesOf(await call({ picks: FIRST_PICKS })), [{ stops: 3, of: 3 }, { recommendation: named }]);
 });
 
 test('예전 화면이 보낸 분위기와 예산도 받고, 코스만 돌려준다', async () => {
   let prompt = '';
   write = async function* (p) { prompt = p; yield JSON.stringify(course); };
   const response = await call({ region: '서울 종로구', weather: 'rainy', vibe: '특별한 날', budget: '둘이 합쳐서 10만원 이상', preference: '파스타' }, false);
-  assert.deepEqual(await response.json(), { recommendation: course });
+  assert.deepEqual(await response.json(), { recommendation: named });
   assert.match(prompt, /특별한 날/);
   assert.match(prompt, /예산: 둘이 합쳐서 10만원 이상/);
 });
@@ -70,6 +72,23 @@ test('고른 것이 모두 AI에게 전해지고, 안 고른 것은 말하지 �
   assert.match(buildPrompt({ weather: 'constructor' }, FIRST_PICKS), /확인하지 못함/);
   assert.deepEqual(['2~3시간', '반나절', '하루 종일', ''].map((long) => planFor({ ...FIRST_PICKS, long }).stops), [2, 3, 4, 3]);
   assert.ok(MUSTS.every((m) => HINTS[m]));
+});
+
+test('장소 이름은 카카오맵에서 찾을 수 있는 동네와 종류로만 만든다', () => {
+  const named = (stop: object, region = '경기 수원시') => {
+    const { name, landmark } = nameStop(stop, region);
+    return [name, landmark];
+  };
+  assert.deepEqual(named({ category: '카페', area: '인계동', kind: '디저트카페' }), ['인계동 디저트카페', '']);
+  assert.deepEqual(named({ category: '카페', area: '경기 수원시 인계동 근처(나혜석거리)', kind: '대형 디저트 카페' }), ['인계동 카페', '']);
+  assert.deepEqual(named({ category: '맛집', area: '행궁동, 화성행궁', kind: '칼국수', landmark: '없는 식당' }), ['행궁동 칼국수', '']);
+  assert.deepEqual(named({ category: '즐길거리', area: '삼청동', kind: '미술관', landmark: '국립현대미술관 서울' }, '서울 종로구'), ['국립현대미술관 서울', '국립현대미술관 서울']);
+  for (const landmark of ['', '종로구 미술관', '삼청동 미술관', '미술관', 3]) {
+    assert.deepEqual(named({ category: '즐길거리', area: '삼청동', kind: '미술관', landmark }, '서울 종로구'), ['삼청동 미술관', '']);
+  }
+  assert.deepEqual(named({ category: '즐길거리', area: '수원시', kind: '없는 것' }), ['가볼만한곳', '']);
+  assert.deepEqual(named(null as never), ['가볼만한곳', '']);
+  assert.ok(Object.values(SEARCH_KINDS).flat().every((kind) => !/대형|감성|조용|유명|\s/.test(kind)));
 });
 
 test('AI가 멈추거나 이상한 답을 하면 이유를 알려준다', async () => {
@@ -184,7 +203,7 @@ test('실제 Gemini 라이브러리로 조각조각 받은 답을 이어 붙인�
   const ai = new GoogleGenAI({ apiKey: 'test', httpOptions: { baseUrl: await listen(gemini) } });
   writers = geminiWriters(ai);
   const lines = await linesOf(await call({ picks: { ...FIRST_PICKS, long: '하루 종일' } }));
-  assert.deepEqual(lines, [{ stops: 1, of: 4 }, { stops: 2, of: 4 }, { stops: 3, of: 4 }, { recommendation: course }]);
+  assert.deepEqual(lines, [{ stops: 1, of: 4 }, { stops: 2, of: 4 }, { stops: 3, of: 4 }, { recommendation: named }]);
   assert.deepEqual([asked[0].model, asked[0].stream, asked.length], ['gemini-helium', true, 1]);
   assert.equal(asked[0].response_format.schema.properties.stops.minItems, 4);
   assert.equal(Object.keys(asked[0].response_format.schema.properties)[0], 'stops');
@@ -197,6 +216,6 @@ test('실제 Gemini 라이브러리로 조각조각 받은 답을 이어 붙인�
   }
   // 다 썼다고 하면 연결이 열려 있어도 끝낸다.
   mode = 'open';
-  assert.deepEqual((await linesOf(await call({ picks: FIRST_PICKS }))).at(-1), { recommendation: course });
+  assert.deepEqual((await linesOf(await call({ picks: FIRST_PICKS }))).at(-1), { recommendation: named });
   writers = null;
 });

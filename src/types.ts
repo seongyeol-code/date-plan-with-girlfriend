@@ -33,8 +33,10 @@ export interface AiCourseStop {
   order: number;
   timeSlot: string;
   category: '맛집' | '카페' | '즐길거리';
+  /** 화면에 보이는 이름. landmark가 있으면 그 이름, 없으면 "인계동 디저트카페"처럼 동네와 종류 */
   name: string;
-  neighborhood: string;
+  /** 누구나 아는 곳의 정확한 이름. 가게를 지도에서 골라야 하면 비어 있다. */
+  landmark: string;
   indoorOutdoor: '실내' | '야외' | '실내·테라스';
   signaturePick: string;
   description: string;

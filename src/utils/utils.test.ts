@@ -157,6 +157,10 @@ test('룰렛에 직접 넣은 동네는 가게 이름을 지어내지 않고 검
 test('카카오맵 주소는 한글과 특수문자를 안전하게 바꾼다', () => {
   assert.equal(kakaoMapSearchUrl('대림미술관'), 'https://map.kakao.com/link/search/%EB%8C%80%EB%A6%BC%EB%AF%B8%EC%88%A0%EA%B4%80');
   assert.equal(kakaoMapSearchUrl(' A/B?c#d '), 'https://map.kakao.com/link/search/A%2FB%3Fc%23d');
+  // 꾸미는 말이 있으면 카카오맵에서 결과가 하나도 나오지 않는다.
+  const searched = (query: string) => decodeURIComponent(kakaoMapSearchUrl(query).split('/').pop() as string);
+  assert.equal(searched('수원시 인계동 대형 디저트 카페'), '수원시 인계동 디저트 카페');
+  for (const { query } of ALL_COURSES.flatMap((c) => c.stops)) assert.equal(searched(query), query);
 });
 
 test('룰렛은 목표 조각에서 멈추고 항상 앞으로 돈다', () => {
@@ -243,12 +247,14 @@ test('AI 코스는 장소 검색어에 동네를 붙인다', () => {
   const course = courseFromAi(
     {
       courseTitle: '성수 데이트', regionLabel: '서울 성동구', settingType: 'indoor', settingLabel: '', weatherReason: '추워요.', estimatedBudget: '', totalDuration: '약 4시간', coupleTip: '',
-      stops: [{ order: 1, timeSlot: '', category: '카페', name: '성수연방', neighborhood: '', indoorOutdoor: '실내', signaturePick: '', description: '구경' }],
+      stops: [{ order: 1, timeSlot: '', category: '카페', name: '성수동 디저트카페', landmark: '', indoorOutdoor: '실내', signaturePick: '', description: '구경' },
+        { order: 2, timeSlot: '', category: '즐길거리', name: '서울숲', landmark: '서울숲', indoorOutdoor: '야외', signaturePick: '', description: '산책' }],
     },
     '서울',
     '성동구',
   );
-  assert.equal(course.stops[0].query, '성동구 성수연방');
+  // 가게는 지도에서 고르고, 이름을 아는 곳은 바로 찾아간다.
+  assert.deepEqual(course.stops.map((s) => [s.query, s.kind]), [['성동구 성수동 디저트카페', 'pick'], ['성동구 서울숲', 'place']]);
 });
 
 test('초대 코드는 헷갈리는 글자가 없고, 띄어쓰기나 소문자가 섞여도 읽는다', () => {
