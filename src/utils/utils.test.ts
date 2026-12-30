@@ -7,6 +7,7 @@ import { courseForDistrict, courseFromAi, courseIdByName, filterCourses, pickNew
 import { WEATHER_HEADLINES } from '../data/headlines';
 import { COURSE_PHOTOS, LICENSE_URLS, photoOf, photoUrl } from '../data/photos';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
+import { cropOf, follow, isWhole, MAX_ZOOM, settle, START_VIEW, WHOLE, type CropView } from './crop';
 import { cleanPhotoIds, DIARY_LIMITS, photoIdsOf, splitPlaces, validateDiary } from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
 import { pathOf, stackFor, type Route } from '../hooks/useRoute';
@@ -414,4 +415,27 @@ test('댓글을 쓴 때를 짧게 보여준다', () => {
     [day, '1일'], [7 * day - 1, '6일'], [7 * day, '1주'], [60 * day, '8주'],
   ];
   for (const [ago, label] of cases) assert.equal(agoLabel(now - ago, now), label);
+});
+
+test('사진 확대: 칸 밖으로 나가지 않고, 손가락 밑의 자리가 그대로 따라온다', () => {
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+  for (const ratio of [3 / 4, 4 / 3, 9 / 16, 1, 3]) {
+    assert.deepEqual(cropOf(START_VIEW, ratio), WHOLE);
+    for (const shape of ['whole', 'square', 'tall', 'wide'] as const) {
+      for (const [zoom, x, y] of [[1, 0, 0], [2.5, 1, 0], [9, 0.4, 5], [0.2, -3, 0.5]]) {
+        const view = settle({ shape, zoom, x, y }, ratio);
+        const crop = cropOf(view, ratio);
+        assert.ok(view.zoom >= 1 && view.zoom <= MAX_ZOOM);
+        assert.ok(crop.x >= -1e-9 && crop.y >= -1e-9 && crop.x + crop.width <= 1 + 1e-9 && crop.y + crop.height <= 1 + 1e-9);
+        // 남긴 부분의 모양이 칸의 모양과 같아야 찌그러지지 않는다.
+        near((crop.width / crop.height) * ratio, { whole: ratio, square: 1, tall: 3 / 4, wide: 4 / 3 }[shape]);
+      }
+    }
+  }
+  const view: CropView = { shape: 'square', zoom: 2, x: 0.5, y: 0.5 };
+  const before = cropOf(view, 3 / 4);
+  const after = cropOf(follow(view, 3 / 4, 3, [0.4, 0.6], [0.5, 0.55]), 3 / 4);
+  near(after.x + 0.5 * after.width, before.x + 0.4 * before.width);
+  near(after.y + 0.55 * after.height, before.y + 0.6 * before.height);
+  assert.ok(isWhole(WHOLE) && !isWhole(before));
 });

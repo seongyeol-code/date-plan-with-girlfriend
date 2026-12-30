@@ -206,11 +206,14 @@ export function BottomBar({ children }: { children: ReactNode }) {
 export function Sheet({
   open,
   title,
+  steady = false,
   onClose,
   children,
 }: {
   open: boolean;
   title: string;
+  /** 바깥을 눌러도 닫지 않는다. 사진을 끌다가 손이 창 밖으로 나가도 그대로 있어야 할 때 쓴다. */
+  steady?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -229,7 +232,7 @@ export function Sheet({
       aria-label={title}
       onClose={onClose}
       onClick={(e) => {
-        if (e.target === ref.current) onClose();
+        if (!steady && e.target === ref.current) onClose();
       }}
     >
       {open && (

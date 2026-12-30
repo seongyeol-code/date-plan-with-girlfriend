@@ -1,12 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Heart } from 'lucide-react';
 import type { ReactionStatus } from '../hooks/useReactions';
 import type { DiaryEntry, EntryComment } from '../types';
 import { longDate } from '../utils/dates';
-import { photoIdsOf, RATING_WORDS } from '../utils/diary';
+import { RATING_WORDS } from '../utils/diary';
 import type { EntryFeedback } from '../utils/reactions';
 import { Comments } from './Comments';
-import { EntryPhoto, type LoadPhoto } from './EntryPhoto';
+import type { LoadPhoto } from './EntryPhoto';
 import { PhotoSlides } from './PhotoSlides';
 import { ReactionBar } from './ReactionBar';
 import { BackButton, button } from './ui';
@@ -42,32 +42,30 @@ export function EntryView(props: Props) {
     if (newsAtMs > 0) onSeen(entry.id, newsAtMs);
   }, [entry.id, newsAtMs, onSeen]);
   const talk = useRef<HTMLElement>(null);
+  // 사진 칸의 높이는 사진을 읽어야 정해지므로 그때 한 번 더 맞춘다.
+  const [sized, setSized] = useState(false);
   useEffect(() => {
     if (toComments && talking) talk.current?.scrollIntoView({ block: 'start' });
-  }, [toComments, talking]);
+  }, [toComments, talking, sized]);
 
   return (
     <article className={`flex flex-col gap-5 max-w-[480px] mx-auto md:pb-6 ${talking ? 'pb-40' : 'pb-6'}`}>
-      <div className="relative -mx-5 -mt-5 md:mx-0 md:mt-0">
-        {photoIdsOf(entry).length > 1 ? (
-          <PhotoSlides key={entry.id} entry={entry} loadPhoto={loadPhoto} />
-        ) : (
-          <EntryPhoto entry={entry} loadPhoto={loadPhoto} className="block w-full h-[clamp(240px,44vh,420px)] md:rounded-3xl" />
-        )}
-        <BackButton onClick={onBack} className="absolute left-4 top-4 bg-white" />
-        {onEdit && (
-          <button type="button" onClick={onEdit} className={`${button.pill} absolute right-4 top-4`}>
-            고치기
-          </button>
-        )}
-      </div>
-      <header className="flex flex-col gap-1.5">
+      <header className="flex flex-col gap-2 -mt-1">
+        <div className="flex items-center justify-between">
+          <BackButton onClick={onBack} className="-ml-2.5" />
+          {onEdit && (
+            <button type="button" onClick={onEdit} className={button.pill}>
+              고치기
+            </button>
+          )}
+        </div>
         <h1 className="text-[28px] leading-9">{entry.title}</h1>
         <p className="text-base text-mocha">
           {longDate(entry.visitedDate)}
           {onEdit ? partnerName && ' · 내 기록' : ` · ${partnerName}의 기록`}
         </p>
       </header>
+      <PhotoSlides key={entry.id} entry={entry} loadPhoto={loadPhoto} onSized={setSized} />
       <div className="flex items-center justify-between">
         <p className="text-[17px] font-semibold">{RATING_WORDS[entry.rating] ?? ''}</p>
         <div role="img" aria-label={`하트 ${entry.rating}개`} className="flex gap-1.5 text-rose">
