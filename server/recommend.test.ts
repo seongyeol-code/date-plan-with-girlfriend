@@ -5,13 +5,15 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import { FIRST_PICKS, MUSTS, toPicks } from '../src/data/aiOptions';
-import { buildPrompt, countStops, geminiWriter, HINTS, planFor, recommend, type Write } from './recommend';
+import { buildPrompt, countStops, geminiWriters, HINTS, planFor, recommend, type Write } from './recommend';
 
 const stop = (name: string) => ({ order: 1, timeSlot: '12:30 점심', category: '맛집', name, neighborhood: '서촌', indoorOutdoor: '실내', signaturePick: '파스타', description: '따옴표 " 와 {괄호}, ] 도 있어요' });
 const course = { stops: [stop('가'), stop('나'), stop('다')], courseTitle: '서촌 데이트', settingType: 'indoor' };
 const pieces = (value: object, size = 7) => JSON.stringify(value).match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')) as string[];
 
 let write: Write | null = null;
+/** 두 번째 AI까지 부르는 시험에서만 쓴다. */
+let writers: Write[] | null = null;
 let stopped = 0;
 async function listen(app: express.Express) {
   const server = http.createServer(app).listen(0);
@@ -21,7 +23,7 @@ async function listen(app: express.Express) {
 }
 const app = express();
 app.use(express.json());
-app.post('/ai', recommend(() => write));
+app.post('/ai', recommend(() => writers ?? (write ? [write] : []), 60));
 const base = await listen(app);
 
 const call = (body: object, live = true, signal?: AbortSignal) =>
@@ -72,7 +74,7 @@ test('AI가 멈추거나 이상한 답을 하면 이유를 알려준다', async 
   const fails = (message: string): Write => async function* () { yield '{"stops":['; throw new Error(message); };
   write = null;
   assert.equal((await call({})).status, 500);
-  for (const [message, status, words] of [['429 RESOURCE_EXHAUSTED', 429, /많이/], ['API_KEY_INVALID', 403, /GEMINI_API_KEY/], ['boom', 502, /멈췄/]] as const) {
+  for (const [message, status, words] of [['429 RESOURCE_EXHAUSTED', 429, /횟수/], ['API_KEY_INVALID', 403, /GEMINI_API_KEY/], ['boom', 502, /멈췄/]] as const) {
     write = fails(message);
     assert.match((await linesOf(await call({}))).at(-1).error, words);
     const plain = await call({}, false);
@@ -105,34 +107,86 @@ test('화면에서 그만두면 AI도 멈춘다', async () => {
   assert.equal(stopped, 1);
 });
 
+test('첫 AI가 늦거나 실패하면 다음 AI를 부르고, 먼저 끝난 답을 쓴다', async () => {
+  const calls: string[] = [];
+  const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    const stop = () => { clearTimeout(timer); calls.push('stop'); reject(new Error('aborted')); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
+    signal.addEventListener('abort', stop);
+  });
+  const writer = (name: string, delay: number, answer: object | string, gap = 0): Write => async function* (_p, _s, signal) {
+    calls.push(name);
+    await wait(delay, signal);
+    if (typeof answer === 'string') throw new Error(answer);
+    const [head, ...tail] = pieces(answer, 60);
+    yield head;
+    if (gap) await wait(gap, signal);
+    yield* tail;
+  };
+  const other = { ...course, courseTitle: '두 번째' };
+  const go = async (...list: Write[]) => {
+    writers = list;
+    calls.length = 0;
+    const last = (await linesOf(await call({}))).at(-1);
+    return last.recommendation?.courseTitle ?? last.error;
+  };
+  // 제때 쓰기 시작하면 다 쓰는 데 오래 걸려도 하나만 부른다.
+  assert.equal(await go(writer('a', 10, course, 150), writer('b', 0, other)), course.courseTitle);
+  assert.deepEqual(calls, ['a']);
+  // 조용하면 다음 AI도 부르고, 진 쪽은 멈춘다.
+  assert.equal(await go(writer('a', 5_000, course), writer('b', 10, other)), '두 번째');
+  assert.deepEqual(calls, ['a', 'b', 'stop']);
+  assert.equal(await go(writer('a', 120, course), writer('b', 5_000, other)), course.courseTitle);
+  assert.deepEqual(calls, ['a', 'b', 'stop']);
+  // 실패하면 기다리지 않고 바로 다음 AI를 부른다.
+  assert.equal(await go(writer('a', 0, '503 overloaded'), writer('b', 0, other)), '두 번째');
+  assert.equal(await go(writer('a', 0, { stops: [] }), writer('b', 0, other)), '두 번째');
+  assert.match(await go(writer('a', 0, '429 RESOURCE_EXHAUSTED'), writer('b', 0, 'boom')), /횟수/);
+  assert.match(await go(writer('a', 0, 'boom'), writer('b', 0, 'boom')), /멈췄/);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(calls, ['a', 'b']);
+  writers = null;
+});
+
 test('실제 Gemini 라이브러리로 조각조각 받은 답을 이어 붙인다', async () => {
   const gemini = express();
-  let asked: any;
-  let broken = false;
+  let asked: any[] = [];
+  let mode: 'ok' | 'event' | 'status' | 'open' = 'ok';
   gemini.use(express.json());
   gemini.post('*', (req, res) => {
-    asked = req.body;
+    asked.push(req.body);
+    if (mode === 'status') return void res.status(429).json({ error: { code: 429, message: 'quota', status: 'RESOURCE_EXHAUSTED' } });
     res.set('content-type', 'text/event-stream');
     const send = (event: object & { event_type: string }) => res.write(`event: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`);
     const interaction = { id: 'i', status: 'in_progress', model: 'm', object: 'interaction' };
     send({ event_type: 'interaction.created', interaction } as never);
     send({ event_type: 'step.start', index: 0, step: { type: 'model_output' } } as never);
-    if (broken) send({ event_type: 'error', error: { code: '429', message: 'RESOURCE_EXHAUSTED' } } as never);
+    if (mode === 'event') send({ event_type: 'error', error: { code: '429', message: 'RESOURCE_EXHAUSTED' } } as never);
     else {
       for (const text of pieces(course, 40)) send({ event_type: 'step.delta', index: 0, delta: { type: 'text', text } } as never);
       send({ event_type: 'step.stop', index: 0 } as never);
       send({ event_type: 'interaction.completed', interaction: { ...interaction, status: 'completed' } } as never);
+      if (mode === 'open') return;
       res.write('event: done\ndata: [DONE]\n\n');
     }
     res.end();
   });
   const ai = new GoogleGenAI({ apiKey: 'test', httpOptions: { baseUrl: await listen(gemini) } });
-  write = geminiWriter(ai);
+  writers = geminiWriters(ai);
   const lines = await linesOf(await call({ picks: { ...FIRST_PICKS, long: '하루 종일' } }));
   assert.deepEqual(lines, [{ stops: 1, of: 4 }, { stops: 2, of: 4 }, { stops: 3, of: 4 }, { recommendation: course }]);
-  assert.equal(asked.stream, true);
-  assert.equal(asked.response_format.schema.properties.stops.minItems, 4);
-  assert.equal(Object.keys(asked.response_format.schema.properties)[0], 'stops');
-  broken = true;
-  assert.match((await linesOf(await call({}))).at(-1).error, /많이/);
+  assert.deepEqual([asked[0].model, asked[0].stream, asked.length], ['gemini-helium', true, 1]);
+  assert.equal(asked[0].response_format.schema.properties.stops.minItems, 4);
+  assert.equal(Object.keys(asked[0].response_format.schema.properties)[0], 'stops');
+  for (const broken of ['event', 'status'] as const) {
+    mode = broken;
+    asked = [];
+    assert.match((await linesOf(await call({}))).at(-1).error, /횟수/);
+    // 모델마다 한 번씩만 부른다.
+    assert.deepEqual(asked.map((a) => a.model), ['gemini-helium', 'gemini-3.5-flash-lite']);
+  }
+  // 다 썼다고 하면 연결이 열려 있어도 끝낸다.
+  mode = 'open';
+  assert.deepEqual((await linesOf(await call({ picks: FIRST_PICKS }))).at(-1), { recommendation: course });
+  writers = null;
 });

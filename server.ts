@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { firestore } from './server/firestore';
 import { pushRouter } from './server/push';
-import { geminiWriter, recommend } from './server/recommend';
+import { geminiWriters, recommend } from './server/recommend';
 import type { HourlyForecast } from './src/utils/push';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -163,7 +163,7 @@ app.post(
   '/api/ai/recommend',
   recommend(() => {
     const ai = getGeminiClient();
-    return ai && geminiWriter(ai);
+    return ai ? geminiWriters(ai) : [];
   }),
 );
 

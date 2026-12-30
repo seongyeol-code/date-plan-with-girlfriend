@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { expectedMs, KEPT_TIMES, onStops, percentAt, secondsLeft, startPace } from '../utils/aiPace';
+import { expectedMs, finishMs, KEPT_TIMES, onStops, percentAt, secondsLeft, startPace } from '../utils/aiPace';
 import { readJson, write } from '../utils/storage';
 
 const TIMES_KEY = 'duvin_ai_times';
@@ -43,19 +43,22 @@ export function useAiRun() {
     const abort = new AbortController();
     const from = Date.now();
     const times = readJson(() => window.localStorage, TIMES_KEY);
-    const expected = expectedMs(times);
-    let pace = startPace(from, expected);
-    let shown = 0;
-    let finish: (() => void) | null = null;
+    let pace = startPace(from, expectedMs(times));
+    let firstStopAt = 0;
+    /** 답이 온 때와 그때의 퍼센트. 여기서부터 100%까지 고르게 채운다. */
+    let finish: { at: number; percent: number; filled: () => void } | null = null;
 
     const draw = () => {
       const now = Date.now();
-      const target = finish ? 100 : percentAt(pace, now);
-      // 한 번에 껑충 뛰지 않게 따라간다.
-      shown = target - shown < 1 ? target : shown + (target - shown) * (finish ? 0.6 : 0.3);
-      const seconds = finish ? null : secondsLeft(pace, now);
-      setProgress({ percent: shown, seconds, late: !finish && seconds === null });
-      if (shown >= 100) finish?.();
+      if (finish) {
+        const { at, percent, filled } = finish;
+        const share = Math.min(1, (now - at) / finishMs(percent));
+        setProgress({ percent: percent + (100 - percent) * share, seconds: null, late: false });
+        if (share === 1) filled();
+        return;
+      }
+      const seconds = secondsLeft(pace, now);
+      setProgress({ percent: percentAt(pace, now), seconds, late: seconds === null });
     };
     const timer = window.setInterval(draw, TICK_MS);
     const limit = window.setTimeout(() => abort.abort(), GIVE_UP_MS);
@@ -68,19 +71,22 @@ export function useAiRun() {
       stopped = true;
       clear();
       abort.abort();
-      finish?.();
+      finish?.filled();
     };
     draw();
 
     try {
       const result = await work(abort.signal, (stops, of) => {
-        pace = onStops(pace, Date.now(), expected, stops, of);
+        const now = Date.now();
+        firstStopAt ||= now;
+        pace = onStops(pace, now, firstStopAt, stops, of);
       });
       if (stopped) return null;
       const known = Array.isArray(times) ? times : [];
       write(() => window.localStorage, TIMES_KEY, JSON.stringify([...known, Date.now() - from].slice(-KEPT_TIMES)));
-      await new Promise<void>((resolve) => {
-        finish = resolve;
+      await new Promise<void>((filled) => {
+        const at = Date.now();
+        finish = { at, percent: percentAt(pace, at), filled };
       });
       clear();
       if (!stopped) await new Promise((resolve) => window.setTimeout(resolve, DONE_MS));
