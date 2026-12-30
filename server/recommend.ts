@@ -160,47 +160,106 @@ export function countStops(json: string): number {
 /** AI가 적는 대로 글을 조금씩 내준다. */
 export type Write = (prompt: string, schema: object, signal: AbortSignal) => AsyncIterable<string>;
 
-export const geminiWriter = (ai: GoogleGenAI): Write =>
-  async function* (prompt, schema, signal) {
-    const events = await ai.interactions.create(
-      {
-        model: 'gemini-4-hydrogen',
-        input: prompt,
-        system_instruction:
-          '서울/경기 지역 전문 데이트 에디터로서 자연스럽고 세련된 한국어로 응답하세요. 반드시 요청된 JSON 스키마만 출력하고, 꼭 지킬 것과 날씨 조건(비/추움/더움은 실내 위주, 맑음은 야외 산책 포함)을 엄격히 반영하세요.',
-        generation_config: { thinking_level: 'low' },
-        response_format: { type: 'text', mime_type: 'application/json', schema },
-        store: false,
-        stream: true,
+/**
+ * 앞에서부터 부른다. gemini-4-hydrogen은 1분이 지나도 답을 주지 않을 때가 많아서 쓰지 않는다.
+ * 무료로 쓸 수 있는 횟수는 모델마다 따로 센다.
+ */
+const MODELS = [
+  { model: 'gemini-helium', thinking_level: 'low' },
+  { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal' },
+] as const;
+
+/** 이만큼 기다려도 첫 글자가 안 오면 다음 AI도 함께 부른다. */
+const LATE_MS = 12_000;
+
+export const geminiWriters = (ai: GoogleGenAI): Write[] =>
+  MODELS.map(
+    ({ model, thinking_level }) =>
+      async function* (prompt, schema, signal) {
+        const from = Date.now();
+        const events = await ai.interactions.create(
+          {
+            model,
+            input: prompt,
+            system_instruction:
+              '서울/경기 지역 전문 데이트 에디터로서 자연스럽고 세련된 한국어로 응답하세요. 반드시 요청된 JSON 스키마만 출력하고, 꼭 지킬 것과 날씨 조건(비/추움/더움은 실내 위주, 맑음은 야외 산책 포함)을 엄격히 반영하세요.',
+            generation_config: { thinking_level },
+            response_format: { type: 'text', mime_type: 'application/json', schema },
+            store: false,
+            stream: true,
+          },
+          // 라이브러리는 실패하면 4번 더 불러서 하루에 쓸 수 있는 횟수를 줄인다. 대신 다음 AI를 부른다.
+          { signal, retries: { strategy: 'none' } },
+        );
+        for await (const event of events) {
+          if (event.event_type === 'error') throw new Error(`${event.error?.code ?? ''} ${event.error?.message ?? 'stream error'}`);
+          if (event.event_type === 'step.delta' && event.delta.type === 'text') yield event.delta.text;
+          if (event.event_type === 'interaction.completed' && event.interaction.status !== 'requires_continuation') break;
+        }
+        console.log(`[ai] ${model} ${((Date.now() - from) / 1000).toFixed(1)}s`);
       },
-      { signal },
-    );
-    for await (const event of events) {
-      if (event.event_type === 'error') throw new Error(`${event.error?.code ?? ''} ${event.error?.message ?? 'stream error'}`);
-      if (event.event_type === 'step.delta' && event.delta.type === 'text') yield event.delta.text;
-    }
-  };
+  );
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const BAD_KEY = /PERMISSION_DENIED|API_KEY_INVALID|API key|\b40[13]\b/i;
+const USED_UP = /RESOURCE_EXHAUSTED|\b429\b/i;
 
 function explain(message: string): { status: number; error: string } {
-  if (/PERMISSION_DENIED|API_KEY_INVALID|\b403\b/i.test(message)) {
-    return { status: 403, error: 'AI Studio의 Secrets에서 GEMINI_API_KEY를 확인해주세요.' };
-  }
-  if (/RESOURCE_EXHAUSTED|\b429\b/i.test(message)) {
-    return { status: 429, error: '지금 AI를 너무 많이 쓰고 있어요. 잠시 뒤에 다시 해주세요.' };
-  }
+  if (BAD_KEY.test(message)) return { status: 403, error: 'AI Studio의 Secrets에서 GEMINI_API_KEY를 확인해주세요.' };
+  if (USED_UP.test(message)) return { status: 429, error: 'AI를 쓸 수 있는 횟수를 다 썼어요. 조금 뒤나 내일 다시 해주세요.' };
   return { status: 502, error: 'AI가 코스를 쓰다가 멈췄어요.' };
+}
+
+/** 앞의 AI가 실패하거나 늦으면 다음 AI를 부르고, 먼저 다 쓴 답을 돌려준다. 남은 AI는 멈춘다. */
+async function firstAnswer<T>(
+  writers: Write[],
+  read: (write: Write, signal: AbortSignal, onText: () => void) => Promise<T>,
+  signal: AbortSignal,
+  lateMs: number,
+): Promise<T> {
+  const rest = new AbortController();
+  const timers = new Set<NodeJS.Timeout>();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const errors: unknown[] = [];
+      let next = 0;
+      let running = 0;
+      const call = () => {
+        if (next >= writers.length || signal.aborted || rest.signal.aborted) return;
+        const write = writers[next];
+        next += 1;
+        running += 1;
+        const timer = setTimeout(call, lateMs);
+        timers.add(timer);
+        const calm = () => clearTimeout(timer);
+        read(write, AbortSignal.any([signal, rest.signal]), calm).then(resolve, (error) => {
+          calm();
+          running -= 1;
+          errors.push(error);
+          if (!signal.aborted && !rest.signal.aborted) console.error('[ai]', messageOf(error).slice(0, 300));
+          if (signal.aborted) reject(error);
+          else if (next < writers.length) call();
+          else if (running === 0) reject(errors.find((e) => USED_UP.test(messageOf(e))) ?? error);
+        });
+      };
+      call();
+    });
+  } finally {
+    timers.forEach(clearTimeout);
+    rest.abort();
+  }
 }
 
 /**
  * 코스 하나를 만든다. Accept에 application/x-ndjson이 있으면 한 줄에 하나씩
  * {"stops":1,"of":3} … {"recommendation":{…}} 또는 {"error":"…"}를 보내고, 없으면 마지막 것만 보낸다.
  */
-export const recommend = (writer: () => Write | null) => async (req: Request, res: Response) => {
+export const recommend = (writersNow: () => Write[], lateMs = LATE_MS) => async (req: Request, res: Response) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   // 새로 배포하기 전에 열어 둔 화면은 분위기 하나와 예산만 글로 보낸다.
   const picks = toPicks(body.picks ?? { moods: [body.vibe], budget: text(body.budget, 40).replace('둘이 합쳐서 ', '') });
-  const write = writer();
-  if (!write) return void res.status(500).json({ error: 'AI Studio의 Secrets에 GEMINI_API_KEY를 넣어주세요.' });
+  const writers = writersNow();
+  if (writers.length === 0) return void res.status(500).json({ error: 'AI Studio의 Secrets에 GEMINI_API_KEY를 넣어주세요.' });
 
   const live = (req.get('accept') ?? '').includes('application/x-ndjson');
   const abort = new AbortController();
@@ -213,24 +272,33 @@ export const recommend = (writer: () => Write | null) => async (req: Request, re
     res.flushHeaders();
   }
   const { stops: total } = planFor(picks);
+  const prompt = buildPrompt(body, picks);
+  const schema = schemaFor(total);
+  let told = 0;
   try {
-    let json = '';
-    let stops = 0;
-    for await (const piece of write(buildPrompt(body, picks), schemaFor(total), abort.signal)) {
-      json += piece;
-      const found = countStops(json);
-      if (live && found > stops) res.write(`${JSON.stringify({ stops: found, of: total })}\n`);
-      stops = found;
-    }
-    const recommendation = JSON.parse(json) as { stops?: unknown };
-    if (!Array.isArray(recommendation?.stops) || recommendation.stops.length === 0) throw new Error('no stops');
+    const recommendation = await firstAnswer(
+      writers,
+      async (write, signal, onText) => {
+        let json = '';
+        for await (const piece of write(prompt, schema, signal)) {
+          json += piece;
+          onText();
+          const found = countStops(json);
+          if (live && found > told) res.write(`${JSON.stringify({ stops: found, of: total })}\n`);
+          told = Math.max(told, found);
+        }
+        const made = JSON.parse(json) as { stops?: unknown };
+        if (!Array.isArray(made?.stops) || made.stops.length === 0) throw new Error('no stops');
+        return made;
+      },
+      abort.signal,
+      lateMs,
+    );
     if (live) res.end(`${JSON.stringify({ recommendation })}\n`);
     else res.json({ recommendation });
   } catch (error) {
     if (abort.signal.aborted) return;
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('[ai]', message.slice(0, 300));
-    const { status, error: why } = explain(message);
+    const { status, error: why } = explain(messageOf(error));
     if (live) res.end(`${JSON.stringify({ error: why })}\n`);
     else res.status(status).json({ error: why });
   }
