@@ -1,5 +1,7 @@
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, logFirestoreError } from '../firebase';
+import { withTimeout } from '../utils/async';
+import { readJson, write } from '../utils/storage';
 
 /** Firestore 문서 하나는 1MiB까지라서 그보다 작게 줄인다. firestore.rules의 제한과 맞춘 값이다. */
 export const MAX_PHOTO_CHARS = 900_000;
@@ -69,55 +71,111 @@ async function withStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStor
   }
 }
 
-export async function loadLocalPhoto(entryId: string): Promise<string | null> {
+export async function loadLocalPhoto(photoId: string): Promise<string | null> {
   try {
-    const value = await withStore<unknown>('readonly', (s) => s.get(entryId));
+    const value = await withStore<unknown>('readonly', (s) => s.get(photoId));
     return isPhoto(value) ? value : null;
   } catch {
     return null;
   }
 }
 
-export async function saveLocalPhoto(entryId: string, data: string): Promise<void> {
-  await withStore('readwrite', (s) => s.put(data, entryId));
+export async function saveLocalPhoto(photoId: string, data: string): Promise<void> {
+  await withStore('readwrite', (s) => s.put(data, photoId));
 }
 
-export async function deleteLocalPhoto(entryId: string): Promise<void> {
+export async function deleteLocalPhoto(photoId: string): Promise<void> {
   try {
-    await withStore('readwrite', (s) => s.delete(entryId));
+    await withStore('readwrite', (s) => s.delete(photoId));
   } catch {
     // 남은 사진은 화면에 나오지 않으므로 무시한다.
   }
 }
 
-function photoRef(uid: string, entryId: string) {
-  return doc(db, 'users', uid, 'diaryPhotos', entryId);
+function photoRef(uid: string, photoId: string) {
+  return doc(db, 'users', uid, 'diaryPhotos', photoId);
 }
 
-export async function loadCloudPhoto(uid: string, entryId: string): Promise<string | null> {
+/** 사진이 없으면 null, 인터넷이 끊겨 확인하지 못했으면 undefined */
+export async function loadCloudPhoto(uid: string, photoId: string): Promise<string | null | undefined> {
   try {
-    const snap = await getDoc(photoRef(uid, entryId));
+    const snap = await getDoc(photoRef(uid, photoId));
     const image: unknown = snap.data()?.image;
     return isPhoto(image) ? image : null;
   } catch (error) {
-    logFirestoreError(error, 'get', `users/${uid}/diaryPhotos/${entryId}`);
-    return null;
+    logFirestoreError(error, 'get', `users/${uid}/diaryPhotos/${photoId}`);
+    return undefined;
   }
 }
 
-export async function saveCloudPhoto(uid: string, entryId: string, data: string): Promise<void> {
+export async function saveCloudPhoto(uid: string, photoId: string, data: string): Promise<void> {
   try {
-    await setDoc(photoRef(uid, entryId), { ownerId: uid, image: data, updatedAt: serverTimestamp() });
+    await setDoc(photoRef(uid, photoId), { ownerId: uid, image: data, updatedAt: serverTimestamp() });
   } catch (error) {
-    logFirestoreError(error, 'write', `users/${uid}/diaryPhotos/${entryId}`);
+    logFirestoreError(error, 'write', `users/${uid}/diaryPhotos/${photoId}`);
     throw error;
   }
 }
 
-export async function deleteCloudPhoto(uid: string, entryId: string): Promise<void> {
+export async function deleteCloudPhoto(uid: string, photoId: string): Promise<void> {
   try {
-    await deleteDoc(photoRef(uid, entryId));
+    await deleteDoc(photoRef(uid, photoId));
   } catch (error) {
-    logFirestoreError(error, 'delete', `users/${uid}/diaryPhotos/${entryId}`);
+    logFirestoreError(error, 'delete', `users/${uid}/diaryPhotos/${photoId}`);
   }
+}
+
+const unsentKey = (uid: string) => `duvin-unsent-photos-${uid}`;
+
+/** 계정에 올라갔는지 아직 확인하지 못한 사진. 다음에 앱을 열 때 마저 올리거나 치운다. */
+export function unsentPhotos(uid: string): string[] {
+  const list = readJson(() => window.localStorage, unsentKey(uid));
+  return Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : [];
+}
+
+export function markUnsent(uid: string, photoIds: string[], unsent: boolean): void {
+  const before = unsentPhotos(uid);
+  const rest = before.filter((id) => !photoIds.includes(id));
+  if (!unsent && rest.length === before.length) return;
+  write(() => window.localStorage, unsentKey(uid), JSON.stringify(unsent ? [...rest, ...photoIds] : rest));
+}
+
+export async function removePhotos(uid: string | null, photoIds: string[]): Promise<void> {
+  if (uid) {
+    markUnsent(uid, photoIds, false);
+    for (const id of photoIds) void deleteCloudPhoto(uid, id);
+  }
+  await Promise.all(photoIds.map(deleteLocalPhoto));
+}
+
+/**
+ * 새로 고른 사진을 이 기기와 계정에 저장한다. 계정에 못 올려서 이 기기에만 있는 사진은 late,
+ * 어디에도 저장하지 못한 사진은 lost로 돌려준다. onUpload에는 몇 번째 사진을 올리는지 알려준다.
+ */
+export async function storePhotos(
+  uid: string | null,
+  photos: [id: string, data: string][],
+  onUpload: (now: number, of: number) => void,
+): Promise<{ late: string[]; lost: string[] }> {
+  const onDevice = new Set<string>();
+  for (const [id, data] of photos) {
+    await saveLocalPhoto(id, data).then(() => onDevice.add(id), () => undefined);
+  }
+  let sent = 0;
+  if (uid) {
+    try {
+      for (const [id, data] of photos) {
+        onUpload(sent + 1, photos.length);
+        await withTimeout(saveCloudPhoto(uid, id, data));
+        sent += 1;
+      }
+    } catch {
+      // 한 장이 막히면 나머지도 막히므로 기다리지 않고 다음에 열 때로 미룬다.
+    }
+  }
+  if (uid) markUnsent(uid, photos.slice(0, sent).map(([id]) => id), false);
+  const left = photos.slice(sent).map(([id]) => id);
+  const late = left.filter((id) => onDevice.has(id));
+  if (uid && late.length > 0) markUnsent(uid, late, true);
+  return { late, lost: left.filter((id) => !onDevice.has(id)) };
 }

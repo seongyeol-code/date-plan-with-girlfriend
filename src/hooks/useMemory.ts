@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { LoadPhoto } from '../components/EntryPhoto';
 import type { DiaryEntry } from '../types';
+import { photoIdsOf } from '../utils/diary';
 
-/** 사진이 있는지는 열어 봐야 알 수 있어서, 이만큼만 찾아보고 그만둔다. */
+/** 예전 기록은 사진이 있는지 열어 봐야 알 수 있어서, 이만큼만 찾아보고 그만둔다. */
 const TRIES = 8;
 
 export interface Memory {
@@ -17,7 +18,7 @@ function shuffled<T>(list: T[]): T[] {
     .map(({ item }) => item);
 }
 
-/** 직접 올린 사진이 있는 기록 하나를 아무거나 고른다. 없으면 null */
+/** 직접 올린 사진 한 장을 아무거나 고른다. 대표 사진이 아닌 것도 나온다. 없으면 null */
 export function useMemory(entries: DiaryEntry[], loadPhoto: LoadPhoto): Memory | null {
   const [memory, setMemory] = useState<Memory | null>(null);
   const found = memory !== null;
@@ -25,8 +26,9 @@ export function useMemory(entries: DiaryEntry[], loadPhoto: LoadPhoto): Memory |
     if (found) return;
     let alive = true;
     void (async () => {
-      for (const entry of shuffled(entries).slice(0, TRIES)) {
-        const photo = await loadPhoto(entry).catch(() => null);
+      const all = entries.flatMap((entry) => photoIdsOf(entry).map((photoId) => ({ entry, photoId })));
+      for (const { entry, photoId } of shuffled(all).slice(0, TRIES)) {
+        const photo = await loadPhoto(entry, photoId).catch(() => null);
         if (!alive) return;
         if (photo) return setMemory({ entry, photo });
       }

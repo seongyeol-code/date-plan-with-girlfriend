@@ -67,8 +67,16 @@ export interface DiaryEntry {
   rating: number;
   memo: string;
   photoKey: PhotoKey;
+  /** 직접 올린 사진의 id. 맨 앞이 대표 사진이다. 사진을 한 장만 넣던 때의 기록에는 없다. */
+  photoIds?: string[];
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+/** 기록을 쓰는 화면에서 고른 사진 한 장. 이미 저장한 사진이면 data가 비어 있다. */
+export interface PickedPhoto {
+  id: string;
+  data: string | null;
 }
 
 /** 다이어리 기록에 남긴 좋아요나 이모지. 한 사람이 같은 이모지는 기록마다 하나씩 남긴다. */

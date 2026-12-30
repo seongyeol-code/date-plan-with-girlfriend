@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, ChevronRight, Heart, MessageCircle, Plus } from 'lucide-react';
+import { Bell, ChevronRight, Copy, Heart, MessageCircle, Plus } from 'lucide-react';
 import type { CoupleStatus } from '../hooks/useCouple';
 import type { Push } from '../hooks/usePush';
 import type { Route } from '../hooks/useRoute';
@@ -25,7 +25,6 @@ interface Props {
   onFirstMetDate: (date: string) => void;
   onAuth: () => void;
   loadPhoto: LoadPhoto;
-  photoVersion: number;
   feedbackOf: (entryId: string) => EntryFeedback;
   /** 상대가 새로 남긴 이모지나 댓글이 있는지 */
   isNew: (entryId: string) => boolean;
@@ -43,7 +42,7 @@ const CONNECT_LABEL: Record<CoupleStatus, string> = {
 };
 
 export function UsView(props: Props) {
-  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, photoVersion, feedbackOf, isNew, push, go } = props;
+  const { today, uid, coupleStatus, partnerId, partnerName, loading, plans, entries, firstMetDate, onFirstMetDate, onAuth, loadPhoto, feedbackOf, isNew, push, go } = props;
   const [editingMet, setEditingMet] = useState(false);
   const [met, setMet] = useState(firstMetDate);
   const [next, ...later] = plans;
@@ -207,15 +206,18 @@ export function UsView(props: Props) {
                   className="flex flex-col gap-2.5 w-full text-left group"
                 >
                   <span className="relative">
-                    <EntryPhoto
-                      entry={entry}
-                      version={photoVersion}
-                      loadPhoto={loadPhoto}
-                      className="block w-full h-52 rounded-[20px]"
-                    />
+                    <EntryPhoto entry={entry} loadPhoto={loadPhoto} className="block w-full h-52 rounded-[20px]" />
                     {isNew(entry.id) && (
                       <span className="absolute left-2.5 top-2.5 px-2.5 py-0.5 rounded-full bg-rose text-white text-sm font-semibold">
                         새 소식
+                      </span>
+                    )}
+                    {(entry.photoIds?.length ?? 0) > 1 && (
+                      <span className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 h-6 px-2 rounded-full bg-ink/78 text-white text-sm font-semibold">
+                        <Copy aria-hidden="true" className="size-3.5" strokeWidth={2.2} />
+                        <span className="sr-only">사진</span>
+                        {entry.photoIds?.length}
+                        <span className="sr-only">장</span>
                       </span>
                     )}
                   </span>

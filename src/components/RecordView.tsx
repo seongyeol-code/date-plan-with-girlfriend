@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { Camera, Heart } from 'lucide-react';
-import type { PhotoChange } from '../hooks/useCoupleData';
-import { shrinkPhoto } from '../services/photoService';
-import type { DatePlan, DiaryDraft, DiaryEntry, WeatherCondition } from '../types';
+import { useState } from 'react';
+import { Heart } from 'lucide-react';
+import type { DatePlan, DiaryDraft, DiaryEntry, PickedPhoto, WeatherCondition } from '../types';
 import { longDate } from '../utils/dates';
 import { DIARY_LIMITS, RATING_WORDS, splitPlaces, validateDiary, type DiaryErrors } from '../utils/diary';
 import type { LoadPhoto } from './EntryPhoto';
+import { PhotoPicker } from './PhotoPicker';
 import { courseIdByName } from '../utils/courses';
 import { BackButton, BottomBar, button, CoursePhoto, Mascot } from './ui';
 
@@ -17,7 +16,8 @@ interface Props {
   plan: DatePlan | null;
   weather: WeatherCondition | null;
   loadPhoto: LoadPhoto;
-  onSave: (draft: DiaryDraft, photo: PhotoChange) => Promise<void>;
+  /** 사진을 손대지 않았으면 photos는 null */
+  onSave: (draft: DiaryDraft, photos: PickedPhoto[] | null, onUpload: (now: number, of: number) => void) => Promise<void>;
   onDelete: () => Promise<void>;
   onBack: () => void;
 }
@@ -44,44 +44,16 @@ export function RecordView(props: Props) {
   const [placesText, setPlacesText] = useState(() => draft.places.join(', '));
   const [open, setOpen] = useState(!entry && !plan);
   const [errors, setErrors] = useState<DiaryErrors>({});
-  const [photo, setPhoto] = useState<string | null>(null);
-  const [change, setChange] = useState<PhotoChange>({ type: 'keep' });
+  const [photos, setPhotos] = useState<PickedPhoto[] | null>(null);
+  const [packing, setPacking] = useState(false);
+  const [upload, setUpload] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
-
-  const entryId = entry?.id;
-  const ownerId = entry?.ownerId;
-  const updatedAtMs = entry?.updatedAtMs ?? 0;
-  useEffect(() => {
-    if (!entryId || !ownerId) return;
-    let alive = true;
-    void loadPhoto({ id: entryId, ownerId, updatedAtMs }).then((data) => {
-      if (alive) setPhoto(data);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [entryId, ownerId, updatedAtMs, loadPhoto]);
-
-  async function choosePhoto(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setMessage(null);
-    try {
-      const data = await shrinkPhoto(file);
-      setPhoto(data);
-      setChange({ type: 'set', data });
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : '사진을 불러오지 못했어요.');
-    }
-  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || packing) return;
     const result = validateDiary({ ...draft, places: splitPlaces(placesText) });
     setErrors(result.errors);
     if (!result.clean) {
@@ -91,10 +63,11 @@ export function RecordView(props: Props) {
     setBusy(true);
     setMessage(null);
     try {
-      await onSave(result.clean, change);
+      await onSave(result.clean, photos, (now, of) => setUpload(`사진 올리는 두 ${now}/${of}`));
     } catch (err) {
       setMessage(err instanceof Error ? err.message : '저장하지 못했어요. 다시 눌러주세요.');
       setBusy(false);
+      setUpload(null);
     }
   }
 
@@ -199,38 +172,7 @@ export function RecordView(props: Props) {
           </button>
         )}
 
-        <div className="flex flex-col gap-2">
-          <input ref={fileInput} type="file" accept="image/*" onChange={choosePhoto} className="hidden" aria-hidden="true" tabIndex={-1} />
-          {photo ? (
-            <>
-              <img src={photo} alt="올린 사진" className="w-full max-h-[420px] object-cover rounded-[22px]" />
-              <div className="flex justify-center gap-2">
-                <button type="button" onClick={() => fileInput.current?.click()} className={button.text}>
-                  다른 사진
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPhoto(null);
-                    setChange({ type: 'remove' });
-                  }}
-                  className={button.text}
-                >
-                  사진 빼기
-                </button>
-              </div>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => fileInput.current?.click()}
-              className="flex flex-col items-center justify-center gap-2 h-52 rounded-[22px] border-[1.5px] border-dashed border-mocha bg-white text-base font-semibold"
-            >
-              <Camera aria-hidden="true" className="size-[30px] text-rose" strokeWidth={1.8} />
-              우리 사진 올리기
-            </button>
-          )}
-        </div>
+        <PhotoPicker entry={entry} photos={photos} loadPhoto={loadPhoto} onChange={setPhotos} packing={packing} onPacking={setPacking} />
 
         <div role="radiogroup" aria-label="만족도" className="flex items-center justify-between">
           <p className="text-[17px] font-semibold">{RATING_WORDS[draft.rating]}</p>
@@ -295,8 +237,8 @@ export function RecordView(props: Props) {
       </div>
 
       <BottomBar>
-        <button type="submit" disabled={busy} className={button.primary}>
-          {busy ? '저장하는 중' : entry ? '고친 내용 저장' : '다이어리에 남기기'}
+        <button type="submit" disabled={busy || packing} className={button.primary}>
+          {busy ? (upload ?? '저장하는 중') : entry ? '고친 내용 저장' : '다이어리에 남기기'}
         </button>
       </BottomBar>
     </form>
