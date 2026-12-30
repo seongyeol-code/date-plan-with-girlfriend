@@ -176,7 +176,7 @@ const MODELS = [
   { model: 'gemini-3.8-flash', thinking_level: 'low' },
 ] as const;
 
-/** 이만큼 기다려도 첫 글자가 안 오면 다음 AI도 함께 부른다. */
+/** 이만큼 글이 안 오면 다음 AI도 함께 부른다. 셋이 모두 답이 없어도 화면이 그만두는 1분 전에 끝난다. */
 const LATE_MS = 12_000;
 
 export const geminiWriters = (ai: GoogleGenAI): Write[] =>
@@ -208,14 +208,16 @@ export const geminiWriters = (ai: GoogleGenAI): Write[] =>
   );
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const SILENT = '답 없음';
 /** 왜 안 됐는지 휴대폰 화면만 보고도 알 수 있게 덧붙이는 번호 */
-const codeOf = (error: unknown) => /\b[45]\d\d\b/.exec(messageOf(error))?.[0] ?? '답 이상';
+const codeOf = (error: unknown) => /\b[45]\d\d\b/.exec(messageOf(error))?.[0] ?? (messageOf(error) === SILENT ? SILENT : '답 이상');
 const BAD_KEY = /PERMISSION_DENIED|API_KEY_INVALID|API key|\b40[13]\b/i;
 const USED_UP = /RESOURCE_EXHAUSTED|\b429\b/i;
 
 function explain(message: string): { status: number; error: string } {
   if (BAD_KEY.test(message)) return { status: 403, error: 'AI Studio의 Secrets에서 GEMINI_API_KEY를 확인해주세요.' };
   if (USED_UP.test(message)) return { status: 429, error: 'AI를 잠깐 너무 많이 썼어요. 1분쯤 뒤에 다시 해주세요. 그래도 안 되면 오늘 쓸 수 있는 횟수를 다 쓴 거예요.' };
+  if (message === SILENT) return { status: 504, error: 'AI가 답을 주지 않았어요. 잠시 뒤에 다시 해주세요.' };
   return { status: 502, error: 'AI가 코스를 쓰다가 멈췄어요.' };
 }
 
@@ -225,7 +227,10 @@ class AllFailed extends Error {
   }
 }
 
-/** 앞의 AI가 실패하거나 늦으면 다음 AI를 부르고, 먼저 다 쓴 답을 돌려준다. 남은 AI는 멈춘다. */
+/**
+ * 앞의 AI가 실패하거나 조용하면 다음 AI를 부르고, 먼저 다 쓴 답을 돌려준다. 남은 AI는 멈춘다.
+ * 쓰다가 중간에 조용해져도 똑같이 본다. lateMs의 두 배 동안 조용하면 그 AI는 포기한다.
+ */
 async function firstAnswer<T>(
   writers: Write[],
   read: (write: Write, signal: AbortSignal, onText: () => void) => Promise<T>,
@@ -234,6 +239,11 @@ async function firstAnswer<T>(
 ): Promise<T> {
   const rest = new AbortController();
   const timers = new Set<NodeJS.Timeout>();
+  const after = (ms: number, act: () => void) => {
+    const timer = setTimeout(act, ms);
+    timers.add(timer);
+    return timer;
+  };
   try {
     return await new Promise<T>((resolve, reject) => {
       const errors: unknown[] = [];
@@ -244,11 +254,25 @@ async function firstAnswer<T>(
         const write = writers[next];
         next += 1;
         running += 1;
-        const timer = setTimeout(call, lateMs);
-        timers.add(timer);
-        const calm = () => clearTimeout(timer);
-        read(write, AbortSignal.any([signal, rest.signal]), calm).then(resolve, (error) => {
-          calm();
+        const own = new AbortController();
+        let late: NodeJS.Timeout | undefined;
+        let gone: NodeJS.Timeout | undefined;
+        const hush = () => {
+          clearTimeout(late);
+          clearTimeout(gone);
+        };
+        const silence = new Promise<never>((_, giveUp) => {
+          const listen = () => {
+            hush();
+            late = after(lateMs, call);
+            gone = after(lateMs * 2, () => giveUp(new Error(SILENT)));
+          };
+          listen();
+          read(write, AbortSignal.any([signal, rest.signal, own.signal]), listen).then(resolve, giveUp);
+        });
+        silence.catch((error) => {
+          hush();
+          own.abort();
           running -= 1;
           errors.push(error);
           if (!signal.aborted && !rest.signal.aborted) console.error('[ai]', messageOf(error).slice(0, 300));

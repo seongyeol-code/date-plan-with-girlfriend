@@ -132,14 +132,22 @@ test('첫 AI가 늦거나 실패하면 다음 AI를 부르고, 먼저 끝난 답
     const last = (await linesOf(await call({}))).at(-1);
     return last.recommendation?.courseTitle ?? last.error;
   };
-  // 제때 쓰기 시작하면 다 쓰는 데 오래 걸려도 하나만 부른다.
-  assert.equal(await go(writer('a', 10, course, 150), writer('b', 0, other)), course.courseTitle);
+  // 제때 쓰고 있으면 하나만 부른다.
+  assert.equal(await go(writer('a', 10, course, 35), writer('b', 0, other)), course.courseTitle);
   assert.deepEqual(calls, ['a']);
   // 조용하면 다음 AI도 부르고, 진 쪽은 멈춘다.
   assert.equal(await go(writer('a', 5_000, course), writer('b', 10, other)), '두 번째');
   assert.deepEqual(calls, ['a', 'b', 'stop']);
   assert.equal(await go(writer('a', 120, course), writer('b', 5_000, other)), course.courseTitle);
   assert.deepEqual(calls, ['a', 'b', 'stop']);
+  // 쓰다가 멈춰도 다음 AI를 부른다.
+  assert.equal(await go(writer('a', 0, course, 5_000), writer('b', 0, other)), '두 번째');
+  assert.deepEqual(calls, ['a', 'b', 'stop']);
+  // 앞의 AI가 조용하고 다음 AI가 실패해도, 끝없이 기다리지 않는다.
+  assert.match(await go(writer('a', 5_000, course), writer('b', 0, '503 overloaded')), /답을 주지|멈췄/);
+  const from = Date.now();
+  assert.match(await go(writer('a', 5_000, course), writer('b', 0, course, 5_000), writer('c', 5_000, other)), /답을 주지 않았어요.*\(답 없음, 답 없음, 답 없음\)$/);
+  assert.ok(Date.now() - from < 1_000);
   // 실패하면 기다리지 않고 바로 다음 AI를 부른다.
   assert.equal(await go(writer('a', 0, '503 overloaded'), writer('b', 0, other)), '두 번째');
   assert.equal(await go(writer('a', 0, { stops: [] }), writer('b', 0, other)), '두 번째');
