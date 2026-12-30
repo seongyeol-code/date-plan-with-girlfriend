@@ -76,13 +76,16 @@ export function buildPrompt(body: Record<string, unknown>, picks: AiPicks): stri
   const temperature = typeof body.temperatureC === 'number' && Number.isFinite(body.temperatureC) ? ` (기온 약 ${body.temperatureC}°C)` : '';
   const taste = text(body.preference, 200);
   const { moods, budget, long, time, eats, plays, musts } = picks;
+  const { stops, mix } = planFor(picks);
+  // 갈 곳보다 많이 골랐으면 다 넣으려다 뭉뚱그린 코스가 된다.
+  const tooMany = eats.length > 2 || plays.length > 2 || moods.length > 3;
   return [
     `당신은 서울과 경기도의 실제 핫플레이스, 맛집, 스페셜티 카페, 산책로와 실내 복합문화공간을 잘 아는 커플 데이트 코스 큐레이터입니다.`,
     `다음 조건에 딱 맞는 커플 데이트 코스 1개를 한국어로 제안해주세요.`,
     `- 희망 지역: ${region}`,
     `- 현재/예상 날씨: ${weather.label}${temperature}`,
     `- 날씨별 코스 원칙: ${weather.policy}`,
-    moods.length > 0 && `- 원하는 분위기: ${spell(moods)}${moods.length > 1 ? '. 코스 전체에서 모두 느껴지게 하세요.' : ''}`,
+    moods.length > 0 && `- 원하는 분위기: ${spell(moods)}${moods.length > 1 && !tooMany ? '. 코스 전체에서 모두 느껴지게 하세요.' : ''}`,
     `- 예산: 둘이 합쳐서 ${budget}`,
     time && `- 만나는 때: ${spell([time])}`,
     long && `- 노는 시간: ${long}`,
@@ -90,8 +93,10 @@ export function buildPrompt(body: Record<string, unknown>, picks: AiPicks): stri
     plays.length > 0 && `- 하고 싶은 것: ${spell(plays)}. 데이트 스팟은 이 가운데에서 고르세요.`,
     taste && `- 여자친구 취향: ${taste}`,
     musts.length > 0 && `- 꼭 지킬 것: ${spell(musts)}. 날씨 원칙이나 다른 조건과 부딪히면 이것을 먼저 지키세요.`,
-    `반드시 실제 서울/경기 해당 지역 분위기에 어울리는 구체적인 ${planFor(picks).mix}을 방문하는 순서대로, 동선이 자연스럽게 이어지게 구성하세요.`,
-    `장소 이름은 사용자가 카카오맵에서 그대로 검색합니다. 실제로 있다고 확신하는 이름만 쓰고, 확신이 없으면 가게 이름을 지어내지 말고 "성수동 파스타", "연남동 디저트 카페"처럼 동네와 메뉴로 적으세요.`,
+    tooMany && `- 고른 것이 많으니 모두 넣으려고 하지 말고, 서로 잘 어울리는 것으로 ${stops}곳만 정하세요.`,
+    `반드시 실제 서울/경기 해당 지역 분위기에 어울리는 구체적인 ${mix}을 방문하는 순서대로, 동선이 자연스럽게 이어지게 구성하세요.`,
+    `장소 이름은 사용자가 카카오맵에서 그대로 검색합니다. 미술관, 박물관, 공원, 시장, 영화관, 쇼핑몰처럼 널리 알려진 곳은 "국립현대미술관 서울"처럼 정확한 이름으로 적으세요. 식당과 카페는 실제로 있다고 확신하는 이름만 쓰고, 확신이 없으면 지어내지 말고 "성수동 파스타", "연남동 디저트 카페"처럼 동네와 메뉴로 적으세요. "종로구 미술관", "성남시 양식 레스토랑"처럼 구나 시 이름에 종류만 붙인 말은 쓰지 마세요.`,
+    `모든 장소는 한 동네나 바로 옆 동네에서 고르세요.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -165,8 +170,10 @@ export type Write = (prompt: string, schema: object, signal: AbortSignal) => Asy
  * 무료로 쓸 수 있는 횟수는 모델마다 따로 센다.
  */
 const MODELS = [
-  { model: 'gemini-helium', thinking_level: 'low' },
+  // low로 두면 첫 글자가 12초 넘게 걸려서 예비 AI가 대신 답할 때가 많다.
+  { model: 'gemini-helium', thinking_level: 'minimal' },
   { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal' },
+  { model: 'gemini-3.8-flash', thinking_level: 'low' },
 ] as const;
 
 /** 이만큼 기다려도 첫 글자가 안 오면 다음 AI도 함께 부른다. */
@@ -201,13 +208,21 @@ export const geminiWriters = (ai: GoogleGenAI): Write[] =>
   );
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** 왜 안 됐는지 휴대폰 화면만 보고도 알 수 있게 덧붙이는 번호 */
+const codeOf = (error: unknown) => /\b[45]\d\d\b/.exec(messageOf(error))?.[0] ?? '답 이상';
 const BAD_KEY = /PERMISSION_DENIED|API_KEY_INVALID|API key|\b40[13]\b/i;
 const USED_UP = /RESOURCE_EXHAUSTED|\b429\b/i;
 
 function explain(message: string): { status: number; error: string } {
   if (BAD_KEY.test(message)) return { status: 403, error: 'AI Studio의 Secrets에서 GEMINI_API_KEY를 확인해주세요.' };
-  if (USED_UP.test(message)) return { status: 429, error: 'AI를 쓸 수 있는 횟수를 다 썼어요. 조금 뒤나 내일 다시 해주세요.' };
+  if (USED_UP.test(message)) return { status: 429, error: 'AI를 잠깐 너무 많이 썼어요. 1분쯤 뒤에 다시 해주세요. 그래도 안 되면 오늘 쓸 수 있는 횟수를 다 쓴 거예요.' };
   return { status: 502, error: 'AI가 코스를 쓰다가 멈췄어요.' };
+}
+
+class AllFailed extends Error {
+  constructor(readonly errors: unknown[]) {
+    super(messageOf(errors.find((e) => USED_UP.test(messageOf(e))) ?? errors[errors.length - 1]));
+  }
 }
 
 /** 앞의 AI가 실패하거나 늦으면 다음 AI를 부르고, 먼저 다 쓴 답을 돌려준다. 남은 AI는 멈춘다. */
@@ -239,7 +254,7 @@ async function firstAnswer<T>(
           if (!signal.aborted && !rest.signal.aborted) console.error('[ai]', messageOf(error).slice(0, 300));
           if (signal.aborted) reject(error);
           else if (next < writers.length) call();
-          else if (running === 0) reject(errors.find((e) => USED_UP.test(messageOf(e))) ?? error);
+          else if (running === 0) reject(new AllFailed(errors));
         });
       };
       call();
@@ -298,7 +313,8 @@ export const recommend = (writersNow: () => Write[], lateMs = LATE_MS) => async 
     else res.json({ recommendation });
   } catch (error) {
     if (abort.signal.aborted) return;
-    const { status, error: why } = explain(messageOf(error));
+    const { status, error: said } = explain(messageOf(error));
+    const why = error instanceof AllFailed ? `${said} (${error.errors.map(codeOf).join(', ')})` : said;
     if (live) res.end(`${JSON.stringify({ error: why })}\n`);
     else res.status(status).json({ error: why });
   }

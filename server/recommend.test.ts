@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { FIRST_PICKS, MUSTS, toPicks } from '../src/data/aiOptions';
+import { FIRST_PICKS, MUSTS, PLAYS, toPicks } from '../src/data/aiOptions';
 import { buildPrompt, countStops, geminiWriters, HINTS, planFor, recommend, type Write } from './recommend';
 
 const stop = (name: string) => ({ order: 1, timeSlot: '12:30 점심', category: '맛집', name, neighborhood: '서촌', indoorOutdoor: '실내', signaturePick: '파스타', description: '따옴표 " 와 {괄호}, ] 도 있어요' });
@@ -60,6 +60,8 @@ test('예전 화면이 보낸 분위기와 예산도 받고, 코스만 돌려준
 
 test('고른 것이 모두 AI에게 전해지고, 안 고른 것은 말하지 않는다', () => {
   const picks = toPicks({ moods: ['조용히 쉬기', '사진 남기기'], budget: '5만원 이하', long: '하루 종일', time: '저녁', eats: ['양식', '디저트'], plays: ['전시', '네컷'], musts: MUSTS });
+  assert.doesNotMatch(buildPrompt({}, picks), /고른 것이 많으니/);
+  assert.match(buildPrompt({}, { ...picks, plays: PLAYS }), /고른 것이 많으니.*4곳만/);
   const prompt = buildPrompt({ region: '경기 성남시', weather: 'cold', temperatureC: -3, preference: ' 매운 건 못 먹어요 ' }, picks);
   for (const word of ['경기 성남시', '추움 / 눈 (기온 약 -3°C)', '조용히 쉬기', '사진 남기기', '5만원 이하', '하루 종일', '6시쯤', '양식, 디저트(카페에서 먹을 것)', '전시', '네컷', '매운 건 못 먹어요', '모두 4곳', ...MUSTS]) assert.ok(prompt.includes(word), word);
   const plain = buildPrompt({}, toPicks({}));
@@ -141,7 +143,7 @@ test('첫 AI가 늦거나 실패하면 다음 AI를 부르고, 먼저 끝난 답
   // 실패하면 기다리지 않고 바로 다음 AI를 부른다.
   assert.equal(await go(writer('a', 0, '503 overloaded'), writer('b', 0, other)), '두 번째');
   assert.equal(await go(writer('a', 0, { stops: [] }), writer('b', 0, other)), '두 번째');
-  assert.match(await go(writer('a', 0, '429 RESOURCE_EXHAUSTED'), writer('b', 0, 'boom')), /횟수/);
+  assert.match(await go(writer('a', 0, '429 RESOURCE_EXHAUSTED'), writer('b', 0, 'boom')), /횟수.*\(429, 답 이상\)$/);
   assert.match(await go(writer('a', 0, 'boom'), writer('b', 0, 'boom')), /멈췄/);
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(calls, ['a', 'b']);
@@ -183,7 +185,7 @@ test('실제 Gemini 라이브러리로 조각조각 받은 답을 이어 붙인�
     asked = [];
     assert.match((await linesOf(await call({}))).at(-1).error, /횟수/);
     // 모델마다 한 번씩만 부른다.
-    assert.deepEqual(asked.map((a) => a.model), ['gemini-helium', 'gemini-3.5-flash-lite']);
+    assert.deepEqual(asked.map((a) => a.model), ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
   }
   // 다 썼다고 하면 연결이 열려 있어도 끝낸다.
   mode = 'open';
