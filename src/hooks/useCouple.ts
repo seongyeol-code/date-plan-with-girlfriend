@@ -21,6 +21,7 @@ import {
   type Invite,
 } from '../services/coupleService';
 import { watchDiary } from '../services/diaryService';
+import { sendUnsentPhotos } from '../services/photoService';
 import { announce } from '../services/pushService';
 import { withTimeout } from '../utils/async';
 import { isInviteCode } from '../utils/couple';
@@ -138,7 +139,19 @@ export function useCouple({ user, authReady, ready, planner, updatePlanner }: Op
     if (!active || !coupleId || !partnerId) return;
     moveFailed.current = false;
     const stopPlans = watchPlans(coupleId, setSharedPlans, () => setNotice('함께 쓰는 일정을 불러오지 못했어요.'));
-    const stopDiary = watchDiary(partnerId, setPartnerEntries, () => setNotice('상대가 남긴 기록을 불러오지 못했어요.'));
+    let sent = false;
+    const stopDiary = watchDiary(
+      partnerId,
+      (entries, settled) => {
+        setPartnerEntries(entries);
+        // 상대의 기록에 넣으려다 못 올린 사진이 있으면 처음 한 번 마저 올린다.
+        if (settled && !sent) {
+          sent = true;
+          void sendUnsentPhotos(partnerId, false, entries).catch(() => undefined);
+        }
+      },
+      () => setNotice('상대가 남긴 기록을 불러오지 못했어요.'),
+    );
     return () => {
       stopPlans();
       stopDiary();

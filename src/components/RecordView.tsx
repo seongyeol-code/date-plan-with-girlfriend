@@ -1,8 +1,16 @@
 import { useState } from 'react';
 import { Heart } from 'lucide-react';
-import type { DatePlan, DiaryDraft, DiaryEntry, PickedPhoto, WeatherCondition } from '../types';
+import type { DatePlan, DiaryDraft, DiaryEntry, PhotoEdit, WeatherCondition } from '../types';
 import { longDate } from '../utils/dates';
-import { DIARY_LIMITS, RATING_WORDS, splitPlaces, validateDiary, type DiaryErrors } from '../utils/diary';
+import {
+  clashingFields,
+  DIARY_LIMITS,
+  photoIdsOf,
+  RATING_WORDS,
+  splitPlaces,
+  validateDiary,
+  type DiaryErrors,
+} from '../utils/diary';
 import type { LoadPhoto } from './EntryPhoto';
 import { PhotoPicker } from './PhotoPicker';
 import { courseIdByName } from '../utils/courses';
@@ -10,15 +18,21 @@ import { BackButton, BottomBar, button, CoursePhoto, Mascot } from './ui';
 
 interface Props {
   today: string;
-  /** 고칠 기록. 새로 쓰는 중이면 null */
+  /** 고칠 기록. 고치는 동안 상대가 저장하면 새 내용으로 바뀐다. 새로 쓰는 중이면 null */
   entry: DiaryEntry | null;
   /** 잡아 둔 일정에서 넘어왔으면 그 일정 */
   plan: DatePlan | null;
   weather: WeatherCondition | null;
   loadPhoto: LoadPhoto;
-  /** 사진을 손대지 않았으면 photos는 null */
-  onSave: (draft: DiaryDraft, photos: PickedPhoto[] | null, onUpload: (now: number, of: number) => void) => Promise<void>;
-  onDelete: () => Promise<void>;
+  /** base는 고치기 시작할 때의 기록이고, 사진을 손대지 않았으면 photoEdit은 null이다. */
+  onSave: (
+    draft: DiaryDraft,
+    base: DiaryEntry | null,
+    photoEdit: PhotoEdit | null,
+    onUpload: (now: number, of: number) => void,
+  ) => Promise<void>;
+  /** 상대가 쓴 기록은 고칠 수만 있고 지울 수 없어서 null */
+  onDelete: (() => Promise<void>) | null;
   onBack: () => void;
 }
 
@@ -40,11 +54,14 @@ function startDraft({ today, entry, plan, weather }: Pick<Props, 'today' | 'entr
 
 export function RecordView(props: Props) {
   const { today, entry, plan, loadPhoto, onSave, onDelete, onBack } = props;
+  const [base] = useState(entry);
   const [draft, setDraft] = useState<DiaryDraft>(() => startDraft(props));
   const [placesText, setPlacesText] = useState(() => draft.places.join(', '));
   const [open, setOpen] = useState(!entry && !plan);
   const [errors, setErrors] = useState<DiaryErrors>({});
-  const [photos, setPhotos] = useState<PickedPhoto[] | null>(null);
+  const [photoEdit, setPhotoEdit] = useState<PhotoEdit | null>(null);
+  /** 다른 휴대폰에서도 같은 곳을 고쳤다고 알려준 기록의 수정 시각 */
+  const [warnedAtMs, setWarnedAtMs] = useState<number | null>(null);
   const [packing, setPacking] = useState(false);
   const [upload, setUpload] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,10 +77,18 @@ export function RecordView(props: Props) {
       setOpen(true);
       return;
     }
+    const clash = base && entry ? clashingFields(base, entry, result.clean) : [];
+    if (entry && clash.length > 0 && warnedAtMs !== entry.updatedAtMs) {
+      setWarnedAtMs(entry.updatedAtMs);
+      setMessage(
+        `고치는 동안 이 기록이 다른 휴대폰에서도 바뀌었어요(${clash.join(', ')}). 한 번 더 누르면 지금 쓴 내용으로 저장해요.`,
+      );
+      return;
+    }
     setBusy(true);
     setMessage(null);
     try {
-      await onSave(result.clean, photos, (now, of) => setUpload(`사진 올리는 두 ${now}/${of}`));
+      await onSave(result.clean, base, photoEdit, (now, of) => setUpload(`사진 올리는 두 ${now}/${of}`));
     } catch (err) {
       setMessage(err instanceof Error ? err.message : '저장하지 못했어요. 다시 눌러주세요.');
       setBusy(false);
@@ -72,6 +97,7 @@ export function RecordView(props: Props) {
   }
 
   async function remove() {
+    if (!onDelete) return;
     setBusy(true);
     try {
       await onDelete();
@@ -172,7 +198,14 @@ export function RecordView(props: Props) {
           </button>
         )}
 
-        <PhotoPicker entry={entry} photos={photos} loadPhoto={loadPhoto} onChange={setPhotos} packing={packing} onPacking={setPacking} />
+        <PhotoPicker
+          entry={entry}
+          photos={photoEdit?.photos ?? null}
+          loadPhoto={loadPhoto}
+          onChange={(photos) => setPhotoEdit((now) => ({ from: now?.from ?? (entry ? photoIdsOf(entry) : []), photos }))}
+          packing={packing}
+          onPacking={setPacking}
+        />
 
         <div role="radiogroup" aria-label="만족도" className="flex items-center justify-between">
           <p className="text-[17px] font-semibold">{RATING_WORDS[draft.rating]}</p>
@@ -211,7 +244,8 @@ export function RecordView(props: Props) {
           </p>
         )}
 
-        {entry &&
+        {onDelete &&
+          entry &&
           (confirming ? (
             <div className="flex flex-col gap-3 p-4 rounded-[20px] bg-blush">
               <p className="text-base">이 기록과 사진을 지울까요? 되돌릴 수 없어요.</p>

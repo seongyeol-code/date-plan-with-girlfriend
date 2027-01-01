@@ -59,3 +59,32 @@ export function validateDiary(draft: DiaryDraft): { errors: DiaryErrors; clean: 
 }
 
 export const RATING_WORDS = ['', '아쉬웠어요', '그럭저럭이었어요', '괜찮았어요', '즐거웠어요', '최고였어요'];
+
+const FIELDS = [
+  'title', 'visitedDate', 'regionGroup', 'areaName', 'weather', 'setting', 'places', 'rating', 'memo', 'photoKey', 'photoIds',
+] as const satisfies (keyof DiaryDraft)[];
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** 고친 항목만 골라낸다. 둘이 서로 다른 항목을 고치면 둘 다 남는다. */
+export function changedFields(before: DiaryDraft, after: DiaryDraft): Partial<DiaryDraft> {
+  const changed = FIELDS.filter((f) => after[f] !== undefined && !same(before[f], after[f]));
+  return Object.fromEntries(changed.map((f) => [f, after[f]]));
+}
+
+const FIELD_NAMES = { title: '제목', visitedDate: '날짜', places: '들른 곳', rating: '하트', memo: '한 줄' } as const;
+
+/** 내가 고치는 동안 상대도 다르게 고친 항목의 이름. 사진은 mergePhotoIds가 합치므로 넣지 않는다. */
+export function clashingFields(before: DiaryDraft, theirs: DiaryDraft, mine: DiaryDraft): string[] {
+  const names = Object.entries(FIELD_NAMES) as [keyof typeof FIELD_NAMES, string][];
+  return names
+    .filter(([f]) => !same(before[f], theirs[f]) && !same(before[f], mine[f]) && !same(theirs[f], mine[f]))
+    .map(([, name]) => name);
+}
+
+/** 내가 고친 사진 목록에, 그동안 상대가 넣고 뺀 사진도 반영한다. */
+export function mergePhotoIds(before: string[], mine: string[], theirs: string[]): string[] {
+  const kept = mine.filter((id) => !before.includes(id) || theirs.includes(id));
+  const added = theirs.filter((id) => !before.includes(id) && !mine.includes(id));
+  return [...kept, ...added].slice(0, DIARY_LIMITS.PHOTOS);
+}

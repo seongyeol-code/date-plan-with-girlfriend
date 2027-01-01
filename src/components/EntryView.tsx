@@ -13,8 +13,9 @@ import { BackButton, button } from './ui';
 
 interface Props {
   entry: DiaryEntry;
-  /** 내 기록이면 고칠 수 있고, 상대가 쓴 기록은 읽기만 한다. */
-  onEdit: (() => void) | null;
+  /** 내가 쓴 기록인지. 둘 다 서로의 기록을 고칠 수 있다. */
+  mine: boolean;
+  onEdit: () => void;
   uid: string | null;
   myName: string;
   partnerName: string;
@@ -33,7 +34,7 @@ interface Props {
 }
 
 export function EntryView(props: Props) {
-  const { entry, onEdit, uid, partnerName, status, feedback, onSeen, toComments, loadPhoto, onBack } = props;
+  const { entry, mine, onEdit, uid, partnerName, status, feedback, onSeen, toComments, loadPhoto, onBack } = props;
   const places = entry.places.join(' → ');
   const { newsAtMs } = feedback;
   const commentInput = useRef<HTMLTextAreaElement>(null);
@@ -53,16 +54,14 @@ export function EntryView(props: Props) {
       <header className="flex flex-col gap-2 -mt-1">
         <div className="flex items-center justify-between">
           <BackButton onClick={onBack} className="-ml-2.5" />
-          {onEdit && (
-            <button type="button" onClick={onEdit} className={button.pill}>
-              고치기
-            </button>
-          )}
+          <button type="button" onClick={onEdit} className={button.pill}>
+            고치기
+          </button>
         </div>
         <h1 className="text-[28px] leading-9">{entry.title}</h1>
         <p className="text-base text-mocha">
           {longDate(entry.visitedDate)}
-          {onEdit ? partnerName && ' · 내 기록' : ` · ${partnerName}의 기록`}
+          {mine ? partnerName && ' · 내 기록' : ` · ${partnerName}의 기록`}
         </p>
       </header>
       <PhotoSlides key={entry.id} entry={entry} loadPhoto={loadPhoto} onSized={setSized} />

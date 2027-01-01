@@ -115,13 +115,25 @@ function diaryQuery(uid: string) {
   return query(collection(db, 'users', uid, 'diaryEntries'), where('ownerId', '==', uid), limit(1000));
 }
 
-/** 이어진 상대의 기록. 상대가 새로 남기면 바로 알려준다. */
-export function watchDiary(uid: string, onChange: (entries: DiaryEntry[]) => void, onError: () => void) {
+/**
+ * 한 사람의 기록을 지켜본다. 둘 중 누가 쓰거나 고쳐도 바로 알려준다.
+ * 이 기기에서 방금 고친 것이 아직 서버에 닿지 않았으면 settled가 거짓이다.
+ */
+export function watchDiary(
+  uid: string,
+  onChange: (entries: DiaryEntry[], settled: boolean) => void,
+  onError: () => void,
+) {
   return onSnapshot(
     diaryQuery(uid),
-    (snap) => onChange(snap.docs.map((d) => toDiaryEntry(uid, d.id, d.data()))),
+    { includeMetadataChanges: true },
+    (snap) => {
+      // 인터넷이 끊기면 빈 목록이 올 수 있다. 서버에서 확인한 것만 보여준다.
+      if (snap.metadata.fromCache) return;
+      onChange(snap.docs.map((d) => toDiaryEntry(uid, d.id, d.data())), !snap.metadata.hasPendingWrites);
+    },
     (error) => {
-      logFirestoreError(error, 'list', 'users/{partner}/diaryEntries');
+      logFirestoreError(error, 'list', `users/${uid}/diaryEntries`);
       onError();
     },
   );
@@ -160,9 +172,10 @@ export async function createCloudDiary(uid: string, id: string, draft: DiaryDraf
   }
 }
 
-export async function updateCloudDiary(uid: string, id: string, draft: DiaryDraft): Promise<void> {
+/** uid는 기록을 쓴 사람이다. 이어진 상대가 고칠 때도 쓴 사람의 기록에 저장한다. */
+export async function updateCloudDiary(uid: string, id: string, changes: Partial<DiaryDraft>): Promise<void> {
   try {
-    await updateDoc(doc(db, 'users', uid, 'diaryEntries', id), { ...payload(draft), updatedAt: serverTimestamp() });
+    await updateDoc(doc(db, 'users', uid, 'diaryEntries', id), { ...changes, updatedAt: serverTimestamp() });
   } catch (error) {
     logFirestoreError(error, 'update', `users/${uid}/diaryEntries/${id}`);
     throw error;

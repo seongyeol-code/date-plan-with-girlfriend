@@ -8,7 +8,16 @@ import { WEATHER_HEADLINES } from '../data/headlines';
 import { COURSE_PHOTOS, LICENSE_URLS, photoOf, photoUrl } from '../data/photos';
 import { addDays, daysBetween, daysTogether, ddayLabel, isIsoDate, planDateLabel, quickDays, shortDate, upcomingAnniversaries } from './dates';
 import { cropOf, follow, isWhole, MAX_ZOOM, settle, START_VIEW, WHOLE, type CropView } from './crop';
-import { cleanPhotoIds, DIARY_LIMITS, photoIdsOf, splitPlaces, validateDiary } from './diary';
+import {
+  changedFields,
+  clashingFields,
+  cleanPhotoIds,
+  DIARY_LIMITS,
+  mergePhotoIds,
+  photoIdsOf,
+  splitPlaces,
+  validateDiary,
+} from './diary';
 import { kakaoMapSearchUrl } from './kakaoMap';
 import { pathOf, stackFor, type Route } from '../hooks/useRoute';
 import { addPlan, emptyPlanner, mergePlanner, sanitizePlanner, toggleSaved } from './planner';
@@ -438,4 +447,21 @@ test('사진 확대: 칸 밖으로 나가지 않고, 손가락 밑의 자리가 
   near(after.x + 0.5 * after.width, before.x + 0.4 * before.width);
   near(after.y + 0.55 * after.height, before.y + 0.6 * before.height);
   assert.ok(isWhole(WHOLE) && !isWhole(before));
+});
+
+test('둘이 함께 고치기: 고친 항목만 보내고, 사진은 합치고, 같은 곳을 고쳤으면 알려준다', () => {
+  const base = { ...draft, memo: '처음', rating: 5, photoIds: ['a', 'b'] };
+  assert.deepEqual(changedFields(base, { ...base }), {});
+  assert.deepEqual(changedFields(base, { ...base, memo: '새 글', photoIds: ['b', 'a'] }), { memo: '새 글', photoIds: ['b', 'a'] });
+  assert.deepEqual(changedFields(base, { ...base, photoIds: undefined }), {}); // 사진을 손대지 않았을 때
+  assert.deepEqual(changedFields({ ...base, photoIds: undefined }, { ...base, photoIds: [] }), { photoIds: [] });
+
+  assert.deepEqual(clashingFields(base, { ...base, memo: '상대 글' }, { ...base, rating: 3 }), []);
+  assert.deepEqual(clashingFields(base, { ...base, memo: '상대 글' }, { ...base, memo: '내 글' }), ['한 줄']);
+  assert.deepEqual(clashingFields(base, { ...base, memo: '같은 글' }, { ...base, memo: '같은 글' }), []);
+
+  assert.deepEqual(mergePhotoIds(['a', 'b'], ['b', 'a', 'c'], ['a', 'b']), ['b', 'a', 'c']);
+  assert.deepEqual(mergePhotoIds(['a', 'b'], ['a', 'b', 'c'], ['a', 'd']), ['a', 'c', 'd']); // 상대가 b를 빼고 d를 넣음
+  assert.deepEqual(mergePhotoIds(['a'], [], ['a']), []);
+  assert.deepEqual(mergePhotoIds(['a'], ['a', 'b', 'c', 'd'], ['a', 'e', 'f']), ['a', 'b', 'c', 'd', 'e']);
 });

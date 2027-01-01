@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 
-1. **Strict Ownership Isolation**: Every document in `/users/{userId}`, `/users/{userId}/diaryEntries/{entryId}`, and `/users/{userId}/rouletteItems/{itemId}` can be written only by `request.auth.uid == userId` and must carry `ownerId == userId`. Diary entries and photos can also be read by the linked partner (see 9).
+1. **Strict Ownership Isolation**: Every document in `/users/{userId}`, `/users/{userId}/diaryEntries/{entryId}`, and `/users/{userId}/rouletteItems/{itemId}` can be written only by `request.auth.uid == userId` and must carry `ownerId == userId`. The one exception is the linked partner (see 9), who can read diary entries and photos, update an existing diary entry, and add or remove its photos. The partner can never create or delete an entry, or change its `ownerId` or `createdAt`.
 2. **Verified Identity**: All writes require `request.auth != null && request.auth.token.email_verified == true`.
 3. **Master Gate Consistency**: Creating a `DiaryEntry` or `RouletteCandidate` under `/users/{userId}` requires the parent `/users/{userId}` document to exist.
 4. **Immutable Fields**: `ownerId` and `createdAt` can never be changed on `update`.
@@ -10,8 +10,8 @@
 6. **Strict Schema & Size Guards**: Every string has bounded length (`maxLength`), every array is bounded (`1..8`), all IDs match `^[a-zA-Z0-9_\-]+$`, and no unapproved shadow fields are accepted (`hasOnly`).
 
 7. **Planner**: `/users/{userId}/planner/main` holds saved courses, upcoming dates, the first-met date, taste and roulette pool. Only the owner can read or write it, list sizes are bounded, and no other document id is accepted.
-8. **Diary Photos**: `/users/{userId}/diaryPhotos/{photoId}` stores one resized photo. A diary entry lists its photos, up to 5, in the optional `photoIds`, and every id there must be a valid document id. Entries written before that field keep their only photo under the entry's own id. Only the owner can write or delete it, the owner and the linked partner can read it, and `image` is limited to 900,000 characters.
-9. **Couple Link**: Two accounts share data only after both agree. The inviter creates `/couples/{coupleId}` (`waiting`), `/invites/{code}` and their own `/users/{uid}/couple/main` in one batch. The invited account joins with the code, which sets `active` and writes their own link in the same batch. Partner reads require the owner's link to point at an `active` couple that contains both uids, so ending the couple stops access at once.
+8. **Diary Photos**: `/users/{userId}/diaryPhotos/{photoId}` stores one resized photo. A diary entry lists its photos, up to 5, in the optional `photoIds`, and every id there must be a valid document id. Entries written before that field keep their only photo under the entry's own id. Only the owner and the linked partner can read, write or delete it, and `image` is limited to 900,000 characters.
+9. **Couple Link**: Two accounts share data only after both agree. The inviter creates `/couples/{coupleId}` (`waiting`), `/invites/{code}` and their own `/users/{uid}/couple/main` in one batch. The invited account joins with the code, which sets `active` and writes their own link in the same batch. Partner reads and edits require the owner's link to point at an `active` couple that contains both uids, so ending the couple stops access at once.
 10. **Invites**: Codes are 8 characters from a 32-letter alphabet, expire within a day, cannot be listed, and work once. A couple never has more than two members, and nobody can add another account.
 11. **Shared Plans**: Only the two members of an `active` couple can add, change or remove `/couples/{coupleId}/plans/{planId}`. After the couple ends the plans stay readable to both members so each can keep a copy.
 12. **Reactions and Comments**: `/couples/{coupleId}/reactions/{entryId_uid_emoji}` and `/couples/{coupleId}/comments/{commentId}` can be read only by the two members of an `active` couple. They can be left only in the member's own name, on a diary entry that exists and belongs to one of the two members. A reply must point at a comment on the same entry. Comment text (1 to 300 characters) is never edited: the only allowed update adds or removes the member's own uid in `likedBy`. The author can remove a reaction or comment, and so can the owner of the diary entry.
@@ -35,10 +35,11 @@
 12. **Invalid Enum / Date Format**: `CREATE /users/uid1/diaryEntries/e1` with `regionGroup: "부산"` or `visitedDate: "2026/12/17"`.
 13. **Self-Invited Join**: `UPDATE /couples/c1` adding `uid3` without a matching, unexpired invite, or when the couple already has two members.
 14. **Forced Link**: `UPDATE /couples/c1` by the inviter to add `uid2`, who never entered the code.
-15. **Read After Leaving**: `GET /users/uid1/diaryEntries/e1` as `uid2` once the couple is `ended`.
+15. **Read Or Edit After Leaving**: `GET` or `UPDATE /users/uid1/diaryEntries/e1`, or any write to `/users/uid1/diaryPhotos/p1`, as `uid2` once the couple is `ended`.
 16. **Invite Enumeration**: `LIST /invites` by any account.
 17. **Speaking For The Partner**: `CREATE /couples/c1/comments/x` or `/reactions/d1_uid2_1f602` as `uid1` with `authorId: "uid2"`, or `UPDATE` a comment putting `uid2` in `likedBy`.
 18. **Comment On Someone Else's Entry**: `CREATE /couples/c1/comments/x` pointing at an entry of `uid3`, or at an entry that does not exist.
 19. **Renaming The Partner**: `UPDATE /couples/c1` as `uid1` changing `names.uid2`.
 20. **Reading Someone's Phone**: `LIST /couples/c1/pushDevices` as `uid3`, or as a former member once the couple is `ended`.
 21. **Registering For Someone Else**: `CREATE /couples/c1/pushDevices/x` as `uid1` with `ownerId: "uid2"`.
+22. **Deleting Or Forging A Partner's Entry**: `DELETE /users/uid1/diaryEntries/e1`, `CREATE /users/uid1/diaryEntries/e2`, or `UPDATE` changing `ownerId` or `createdAt`, as the linked `uid2`.

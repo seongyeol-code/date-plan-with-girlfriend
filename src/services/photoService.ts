@@ -1,8 +1,11 @@
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, logFirestoreError } from '../firebase';
+import type { DiaryEntry } from '../types';
 import { withTimeout } from '../utils/async';
 import { WHOLE } from '../utils/crop';
+import { photoIdsOf } from '../utils/diary';
 import { readJson, write } from '../utils/storage';
+import { touchCloudDiary } from './diaryService';
 
 /** Firestore 문서 하나는 1MiB까지라서 그보다 작게 줄인다. firestore.rules의 제한과 맞춘 값이다. */
 export const MAX_PHOTO_CHARS = 900_000;
@@ -133,7 +136,7 @@ export async function deleteCloudPhoto(uid: string, photoId: string): Promise<vo
 
 const unsentKey = (uid: string) => `duvin-unsent-photos-${uid}`;
 
-/** 계정에 올라갔는지 아직 확인하지 못한 사진. 다음에 앱을 열 때 마저 올리거나 치운다. */
+/** uid의 기록에 넣었지만 계정에 올라갔는지 아직 확인하지 못한 사진. 다음에 앱을 열 때 마저 올리거나 치운다. */
 export function unsentPhotos(uid: string): string[] {
   const list = readJson(() => window.localStorage, unsentKey(uid));
   return Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : [];
@@ -184,4 +187,31 @@ export async function storePhotos(
   const late = left.filter((id) => onDevice.has(id));
   if (uid && late.length > 0) markUnsent(uid, late, true);
   return { late, lost: left.filter((id) => !onDevice.has(id)) };
+}
+
+/**
+ * uid의 기록에 지난번에 못 올린 사진을 마저 올리고, 이제 어떤 기록에도 없는 사진은 치운다.
+ * 상대의 기록에 넣은 사진이면(mine이 거짓) 올린 뒤 이 기기에 남기지 않는다.
+ */
+export async function sendUnsentPhotos(
+  uid: string,
+  mine: boolean,
+  inCloud: DiaryEntry[],
+  onDevice: DiaryEntry[] = [],
+): Promise<void> {
+  const has = (id: string) => (entry: DiaryEntry) => photoIdsOf(entry).includes(id);
+  for (const id of unsentPhotos(uid)) {
+    const entry = inCloud.find(has(id));
+    if (!entry) {
+      if (!onDevice.some(has(id))) await removePhotos(uid, [id]);
+      continue;
+    }
+    const data = await loadLocalPhoto(id);
+    if (data) {
+      await withTimeout(saveCloudPhoto(uid, id, data));
+      void touchCloudDiary(uid, entry.id);
+      if (!mine) await deleteLocalPhoto(id);
+    }
+    markUnsent(uid, [id], false);
+  }
 }

@@ -274,7 +274,8 @@ function AppShell() {
           <EntryView
             key={entry.id}
             entry={entry}
-            onEdit={mine ? () => go({ view: 'edit', id: entry.id }) : null}
+            mine={mine}
+            onEdit={() => go({ view: 'edit', id: entry.id })}
             uid={user?.uid ?? null}
             myName={couple.myName}
             partnerName={couple.partnerName}
@@ -294,7 +295,8 @@ function AppShell() {
       }
       case 'record':
       case 'edit': {
-        const entry = route.view === 'edit' ? data.entries.find((e) => e.id === route.id) : undefined;
+        const entry = route.view === 'edit' ? allEntries.find((e) => e.id === route.id) : undefined;
+        const mine = !entry || data.entries.includes(entry);
         const plan = route.view === 'record' ? couple.plans.find((p) => p.id === route.id) : undefined;
         if (route.view === 'edit' && !entry) return <Missing loading={data.loading} onBack={() => go({ view: 'us' })} />;
         return (
@@ -305,20 +307,22 @@ function AppShell() {
             plan={plan ?? null}
             weather={weather.report?.condition ?? null}
             loadPhoto={data.loadPhoto}
-            onSave={async (draft, photos, onUpload) => {
-              const added = await data.saveEntry(draft, entry?.id ?? null, photos, onUpload);
+            onSave={async (draft, base, photoEdit, onUpload) => {
+              const added = await data.saveEntry({ draft, base, live: entry ?? null, photoEdit, onUpload });
               if (added && couple.partnerId && couple.couple) announce(couple.couple.id, 'entries', added);
               // 기록을 남긴 일정은 예정 목록에서 뺀다.
               if (plan) couple.removePlan(plan.id);
               go(entry ? { view: 'entry', id: entry.id } : { view: 'us' });
             }}
-            onDelete={async () => {
-              if (entry) {
-                await data.deleteEntry(entry.id);
-                void reactions.clear(entry.id);
-              }
-              go({ view: 'us' });
-            }}
+            onDelete={
+              entry && mine
+                ? async () => {
+                    await data.deleteEntry(entry.id);
+                    void reactions.clear(entry.id);
+                    go({ view: 'us' });
+                  }
+                : null
+            }
             onBack={() => back(entry ? { view: 'entry', id: entry.id } : { view: 'us' })}
           />
         );
