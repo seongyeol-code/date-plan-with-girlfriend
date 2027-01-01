@@ -243,7 +243,6 @@ service cloud.firestore {
         && isPhotoList(data.get('photoIds', []))
         && data.ownerId is string
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.title is string
         && data.title.size() >= 1
@@ -320,7 +319,6 @@ service cloud.firestore {
         && data.keys().hasOnly(['ownerId', 'image', 'updatedAt'])
         && data.ownerId is string
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
         && data.image is string
         && data.image.size() >= 1
         && data.image.size() <= 900000
@@ -366,12 +364,13 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && parentUserExists(userId);
+        // 이어진 상대도 고칠 수 있다. 새로 쓰거나 지우는 것은 쓴 사람만 한다.
         allow update: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(entryId)
-          && isOwner(userId)
+          && (isOwner(userId) || isPartnerOf(userId))
           && isValidDiaryEntry(incoming(), userId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == userId
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -412,17 +411,18 @@ service cloud.firestore {
           && isValidId(photoId)
           && (isOwner(userId) || isPartnerOf(userId));
         allow list: if false;
+        // 상대가 기록을 고치면서 사진을 넣거나 뺄 수 있다.
         allow create, update: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(photoId)
-          && isOwner(userId)
+          && (isOwner(userId) || isPartnerOf(userId))
           && isValidDiaryPhoto(incoming(), userId)
           && incoming().updatedAt == request.time
           && parentUserExists(userId);
         allow delete: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(photoId)
-          && isOwner(userId);
+          && (isOwner(userId) || isPartnerOf(userId));
       }
 
       // Collection 6: /users/{userId}/couple/main (지금 이어진 연결을 가리킨다)

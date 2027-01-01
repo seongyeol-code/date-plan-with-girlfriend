@@ -611,7 +611,7 @@
       "schema": {
         "$ref": "#/entities/DiaryEntry"
       },
-      "description": "Private couple diary entries recording visited Seoul and Gyeonggi date courses. The linked partner can read them."
+      "description": "Private couple diary entries recording visited Seoul and Gyeonggi date courses. The linked partner can read and edit them, but not create or delete them."
     },
     "/users/{userId}/rouletteItems/{itemId}": {
       "schema": {
@@ -629,7 +629,7 @@
       "schema": {
         "$ref": "#/entities/DiaryPhoto"
       },
-      "description": "Private photo listed in a diary entry's photoIds. The linked partner can read it."
+      "description": "Private photo listed in a diary entry's photoIds. The linked partner can read, add and remove it."
     },
     "/users/{userId}/couple/{docId}": {
       "schema": {

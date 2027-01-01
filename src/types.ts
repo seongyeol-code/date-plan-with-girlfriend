@@ -79,6 +79,12 @@ export interface PickedPhoto {
   data: string | null;
 }
 
+/** 사진을 고친 내용. from은 고치기 시작할 때 기록에 있던 사진의 id다. */
+export interface PhotoEdit {
+  from: string[];
+  photos: PickedPhoto[];
+}
+
 /** 다이어리 기록에 남긴 좋아요나 이모지. 한 사람이 같은 이모지는 기록마다 하나씩 남긴다. */
 export interface EntryReaction {
   entryId: string;

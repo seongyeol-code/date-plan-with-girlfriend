@@ -103,8 +103,6 @@ test('사진 여러 장: 5장까지 순서대로 적고, 이어진 상대만 볼
   }
   connect();
   allow(() => db.get(partner, 'users/me/diaryPhotos/photo_1'));
-  deny(() => update(partner, 'users/me/diaryEntries/d1', { photoIds: [], updatedAt: SERVER_TIME }));
-  deny(() => remove(partner, 'users/me/diaryPhotos/photo_1'));
   deny(() => db.get(stranger, 'users/me/diaryPhotos/photo_1'));
 });
 
@@ -192,7 +190,7 @@ test('들어오기: 유효한 초대에 자기 자신만, 한 명만 들어온�
   deny(() => db.commit(stranger, joining('stranger')));
 });
 
-test('이어지면 서로의 다이어리와 사진을 읽기만 한다. 찜과 취향은 보이지 않는다', () => {
+test('이어지면 서로의 다이어리와 사진을 볼 수 있다. 찜과 취향은 보이지 않는다', () => {
   deny(() => db.get(me, 'users/partner/diaryEntries/d1'));
   connect();
   for (const [a, b] of [[me, 'partner'], [partner, 'me']] as const) {
@@ -203,10 +201,6 @@ test('이어지면 서로의 다이어리와 사진을 읽기만 한다. 찜과 
     deny(() => db.get(a, `users/${b}/planner/main`));
     deny(() => db.get(a, `users/${b}`));
     deny(() => db.get(a, `users/${b}/couple/main`));
-    deny(() => update(a, `users/${b}/diaryEntries/d1`, { memo: '몰래', updatedAt: SERVER_TIME }));
-    deny(() => remove(a, `users/${b}/diaryEntries/d1`));
-    deny(() => set(a, `users/${b}/diaryPhotos/d1`, photo(b)));
-    deny(() => remove(a, `users/${b}/diaryPhotos/d1`));
   }
   for (const who of ['me', 'partner']) {
     deny(() => db.get(stranger, `users/${who}/diaryEntries/d1`));
@@ -214,6 +208,36 @@ test('이어지면 서로의 다이어리와 사진을 읽기만 한다. 찜과 
     deny(() => db.get(stranger, `users/${who}/diaryPhotos/d1`));
   }
   deny(() => db.get(stranger, 'couples/c1'));
+});
+
+test('이어진 상대는 기록을 고칠 수 있지만, 대신 쓰거나 지울 수는 없다', () => {
+  const memo = { memo: '같이 고친 글', updatedAt: SERVER_TIME };
+  deny(() => update(partner, 'users/me/diaryEntries/d1', memo)); // 이어지기 전
+  connect();
+  for (const [a, b] of [[me, 'partner'], [partner, 'me']] as const) {
+    const entry = `users/${b}/diaryEntries/d1`;
+    allow(() => update(a, entry, memo));
+    allow(() => update(a, entry, { title: '새 제목', rating: 3, places: ['서촌'], visitedDate: '2026-12-25', updatedAt: SERVER_TIME }));
+    allow(() => set(a, `users/${b}/diaryPhotos/photo_9`, photo(b)));
+    allow(() => update(a, entry, { photoIds: ['photo_9', 'd1'], updatedAt: SERVER_TIME }));
+    allow(() => set(a, `users/${b}/diaryPhotos/photo_9`, photo(b))); // 끊겼다가 다시 올릴 때
+    allow(() => remove(a, `users/${b}/diaryPhotos/photo_9`));
+
+    deny(() => set(a, `users/${b}/diaryEntries/new`, diary(b)));
+    deny(() => remove(a, entry));
+    const bad: Doc[] = [{ ownerId: a.uid }, { createdAt: timestamp(0) }, { updatedAt: timestamp(0) }, { rating: 99 }, { title: '' }, { extra: 1 }, { photoIds: Array(6).fill('a') }];
+    for (const more of bad) deny(() => update(a, entry, { updatedAt: SERVER_TIME, ...more }));
+    deny(() => set(a, `users/${b}/diaryPhotos/photo_9`, photo(a.uid)));
+    deny(() => set(a, `users/${b}/diaryPhotos/photo_9`, photo(b, 'a'.repeat(900_001))));
+    deny(() => update(user(a.uid, false), entry, memo));
+    deny(() => update(stranger, entry, memo));
+    deny(() => set(stranger, `users/${b}/diaryPhotos/photo_9`, photo(b)));
+    deny(() => remove(stranger, `users/${b}/diaryPhotos/d1`));
+  }
+  allow(() => update(me, 'couples/c1', { status: 'ended', updatedAt: SERVER_TIME }));
+  deny(() => update(partner, 'users/me/diaryEntries/d1', memo));
+  deny(() => set(partner, 'users/me/diaryPhotos/photo_9', photo('me')));
+  deny(() => remove(partner, 'users/me/diaryPhotos/d1'));
 });
 
 test('함께 쓰는 일정: 두 사람 모두 고치고 지우며, 남은 못 본다', () => {
